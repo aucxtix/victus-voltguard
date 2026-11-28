@@ -80,3 +80,19 @@ def _require_root() -> None:
         raise PermissionError("Root privileges are required for this action.")
 
 
+def parse_charge_behaviour(raw: str | None) -> tuple[str | None, list[str]]:
+    """Parse sysfs charge_behaviour string like 'auto [inhibit-charge] force-discharge'."""
+    if not raw:
+        return None, []
+    available: list[str] = []
+    active: str | None = None
+    for token in raw.split():
+        if token.startswith("[") and token.endswith("]") and len(token) > 2:
+            name = token[1:-1]
+            active = name
+            available.append(name)
+        else:
+            available.append(token)
+    return active, available
+
+
