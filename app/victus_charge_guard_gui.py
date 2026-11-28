@@ -428,3 +428,78 @@ class VictusChargeGuardWindow(Gtk.Window):
             self.feedback_label.set_text(f"Action failed (code {rc}): {summary}")
         self.refresh_status()
 
+    def _on_switch_toggled(self, _switch: Gtk.Switch, state: bool) -> bool:
+        if self._updating_ui:
+            return False
+        if self._busy:
+            return True
+        action = "enable" if state else "disable"
+        toggle_path = ctl.get_installed_toggle()
+        if toggle_path is not None:
+            cmd = ["pkexec", str(toggle_path), action]
+        else:
+            cmd = [*self._ctl_pkexec_prefix(), action]
+        self._run_privileged_async(
+            cmd,
+            "Turning Charge Guard ON..." if state else "Turning Charge Guard OFF...",
+        )
+        return True
+
+    def _on_apply_thresholds(self, _button: Gtk.Button) -> None:
+        start_val = int(self.spin_start.get_value())
+        stop_val = int(self.spin_stop.get_value())
+        if not (20 <= start_val < stop_val <= 100):
+            self.feedback_label.set_text(
+                "Invalid limits: Resume % must be >= 20 and strictly less than Stop % (<= 100)."
+            )
+            return
+        cmd = [*self._ctl_pkexec_prefix(), "set-thresholds", str(start_val), str(stop_val)]
+        self._run_privileged_async(
+            cmd,
+            f"Updating limits to {start_val}%..{stop_val}%...",
+        )
+
+    def _on_install_driver(self, _button: Gtk.Button) -> None:
+        source_root = APP_ROOT if (APP_ROOT / "driver" / "hp-wmi.c").is_file() else ctl.GLOBAL_SHARE_DIR
+        cmd = [
+            "pkexec",
+            sys.executable,
+            str(Path(ctl.__file__).resolve()),
+            "install-driver",
+            "--source",
+            str(source_root),
+        ]
+        self._run_privileged_async(
+            cmd,
+            "Installing DKMS hp-wmi driver and system service...",
+            expand_log=True,
+        )
+
+    def _on_uninstall_driver(self, _button: Gtk.Button) -> None:
+        cmd = [*self._ctl_pkexec_prefix(), "uninstall-driver"]
+        self._run_privileged_async(
+            cmd,
+            "Uninstalling driver and restoring stock hp-wmi...",
+            expand_log=True,
+        )
+
+
+def main() -> int:
+    if "--check" in sys.argv:
+        st = ctl.get_status()
+        print(
+            f"GUI check OK: board={st['board_name']} ready={st['charge_control_ready']} "
+            f"power_input={st['power_input_display']!r}"
+        )
+        return 0
+
+    win = VictusChargeGuardWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    win.refresh_status()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
