@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic check for Victus Charge Guard (80%% battery charge limit)
+
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=20s
+AccuracySec=2s
+Unit=victus-charge-guard.service
+
+[Install]
+WantedBy=timers.target
