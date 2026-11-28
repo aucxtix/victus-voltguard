@@ -97,3 +97,54 @@ window.vcg-window {
 }
 """
 
+
+class VictusChargeGuardWindow(Gtk.Window):
+    """Main GTK3 window providing a clean ON/OFF toggle, power telemetry, and driver setup."""
+
+    def __init__(self) -> None:
+        super().__init__(title="Victus Charge Guard")
+        self.set_default_size(500, 520)
+        self.set_resizable(False)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.get_style_context().add_class("vcg-window")
+
+        self._updating_ui = False
+        self._busy = False
+        self._thresholds_initialized = False
+
+        self._apply_css()
+        self._build_ui()
+        self.refresh_status()
+        GLib.timeout_add_seconds(2, self._on_tick)
+
+    def _apply_css(self) -> None:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+    def _build_ui(self) -> None:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        outer.set_border_width(18)
+        self.add(outer)
+
+        # Header
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label="Victus Charge Guard", xalign=0)
+        title.get_style_context().add_class("vcg-title")
+        self.hw_label = Gtk.Label(label="Detecting hardware...", xalign=0)
+        self.hw_label.get_style_context().add_class("vcg-subtitle")
+        title_box.pack_start(title, False, False, 0)
+        title_box.pack_start(self.hw_label, False, False, 0)
+        header.pack_start(title_box, True, True, 0)
+
+        self.status_pill = Gtk.Label(label="CHECKING")
+        self.status_pill.get_style_context().add_class("vcg-pill")
+        self.status_pill.set_valign(Gtk.Align.CENTER)
+        header.pack_end(self.status_pill, False, False, 0)
+        outer.pack_start(header, False, False, 0)
+
