@@ -46,3 +46,37 @@ GLOBAL_SHARE_DIR = Path("/usr/share/victus-charge-guard")
 ALLOWED_BOARDS = {("HP", "8DCD")}
 AC_SUPPLY_TYPES = {"Mains", "USB", "USB_PD", "USB_DCP", "USB_CDP", "USB_ACA"}
 
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
+def _read_int(path: Path) -> int | None:
+    raw = _read_text(path)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _run(cmd: list[str], check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        check=check,
+        text=True,
+        capture_output=capture,
+    )
+
+
+def _require_root() -> None:
+    if os.environ.get("VCG_SKIP_ROOT_CHECK") == "1":
+        return
+    if os.geteuid() != 0:
+        raise PermissionError("Root privileges are required for this action.")
+
+
