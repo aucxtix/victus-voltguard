@@ -663,3 +663,68 @@ def uninstall_driver() -> int:
     print("SUCCESS: Victus Charge Guard uninstalled.")
     return 0
 
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Victus Charge Guard controller")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_status = sub.add_parser("status", help="Show hardware and guard status")
+    p_status.add_argument("--json", action="store_true", help="Output JSON")
+
+    sub.add_parser("enable", help="Turn Charge Guard ON")
+    sub.add_parser("disable", help="Turn Charge Guard OFF and restore normal charging")
+    sub.add_parser("apply", help="Run one hysteresis check")
+
+    p_thresh = sub.add_parser("set-thresholds", help="Set start/stop thresholds")
+    p_thresh.add_argument("start", type=int)
+    p_thresh.add_argument("stop", type=int)
+
+    p_inst = sub.add_parser("install-driver", help="Install DKMS driver and system integration")
+    p_inst.add_argument("--source", default=None, help="Path to victus-charge-guard directory")
+
+    sub.add_parser("uninstall-driver", help="Uninstall DKMS driver and system integration")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "status":
+            st = get_status()
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                for k, v in st.items():
+                    print(f"{k}: {v}")
+            return 0
+        if args.cmd == "enable":
+            print(enable_guard())
+            return 0
+        if args.cmd == "disable":
+            print(disable_guard())
+            return 0
+        if args.cmd == "apply":
+            print(apply_policy())
+            return 0
+        if args.cmd == "set-thresholds":
+            _require_root()
+            cfg = read_config()
+            write_config(bool(cfg["ENABLED"]), args.start, args.stop)
+            if cfg["ENABLED"]:
+                print(apply_policy(force=True))
+            else:
+                print(f"Updated thresholds to {args.start}%..{args.stop}% (guard currently off).")
+            return 0
+        if args.cmd == "install-driver":
+            return install_driver(args.source)
+        if args.cmd == "uninstall-driver":
+            return uninstall_driver()
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
