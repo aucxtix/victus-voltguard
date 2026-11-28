@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit 1 Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Victus Charge Guard</vendor>
+
+  <action id="com.victus.chargeguard.toggle">
+    <description>Toggle 80% battery charge limit on or off</description>
+    <message>Authentication is required to toggle Victus Charge Guard</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/victus-charge-guard-toggle</annotate>
+  </action>
+
+  <action id="com.victus.chargeguard.manage">
+    <description>Install or remove Victus Charge Guard kernel driver and settings</description>
+    <message>Administrator authentication is required to modify kernel driver or charge guard settings</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/victus-charge-ctl</annotate>
+  </action>
+</policyconfig>
