@@ -303,3 +303,88 @@ class VictusChargeGuardWindow(Gtk.Window):
             parts.append(f"{st['cycle_count']} cycles")
         return "  •  ".join(parts) if parts else "Unavailable"
 
+    def refresh_status(self) -> None:
+        st = ctl.get_status()
+        self.hw_label.set_text(
+            f"{st['product_name']}  •  Board {st['board_name']}  •  BIOS {st['bios_version']}"
+        )
+        self.toggle_title.set_markup(
+            f"<b>{st['stop_threshold']}% Charge Limit (Direct AC Power)</b>"
+        )
+
+        if not self._thresholds_initialized:
+            self.spin_start.set_value(st["start_threshold"])
+            self.spin_stop.set_value(st["stop_threshold"])
+            self._thresholds_initialized = True
+
+        cap = f"{st['capacity']}%" if st["capacity"] is not None else "Unknown"
+        self.val_capacity.set_text(cap)
+        self.val_bat_status.set_text(st["battery_status"])
+        self.val_ac.set_text(self.format_ac_label(st))
+        self.val_power_input.set_text(st.get("power_input_display") or "Unavailable")
+
+        beh = st["current_behaviour"] or "Not active (stock driver)"
+        self.val_behaviour.set_text(beh)
+        self.val_health.set_text(self.format_health_label(st))
+
+        can_toggle = bool(st["charge_control_ready"])
+        self._updating_ui = True
+        try:
+            self.guard_switch.set_sensitive(can_toggle and not self._busy)
+            target_active = bool(st["feature_enabled"]) if can_toggle else False
+            self.guard_switch.set_active(target_active)
+        finally:
+            self._updating_ui = False
+
+        if not st["charge_control_ready"]:
+            self.setup_banner.show()
+            if not st["board_supported"]:
+                self.setup_btn.set_sensitive(False)
+                self.setup_msg.set_text(
+                    f"Unsupported board ({st['board_vendor']} / {st['board_name']}) without kernel "
+                    "charge_behaviour or charge_control_end_threshold support."
+                )
+                self._set_pill("UNSUPPORTED", "vcg-pill-warn")
+            elif st["dkms_installed"] and st["system_installed"]:
+                self.setup_btn.set_sensitive(not self._busy)
+                self.setup_msg.set_text(
+                    "Kernel driver is installed, but not yet loaded. Please reboot once to activate it."
+                )
+                self.setup_btn.set_label("Re-run Driver Setup")
+                self._set_pill("REBOOT NEEDED", "vcg-pill-warn")
+            else:
+                self.setup_btn.set_sensitive(not self._busy)
+                self.setup_msg.set_text(
+                    "One-time setup needed: installs the patched hp-wmi DKMS driver & systemd service."
+                )
+                self.setup_btn.set_label("Install Hardware Driver & Service")
+                self._set_pill("SETUP NEEDED", "vcg-pill-warn")
+        else:
+            self.setup_banner.hide()
+            if st["feature_enabled"]:
+                if st["ac_online"] and st["current_behaviour"] == "inhibit-charge":
+                    self._set_pill("ON • DIRECT AC", "vcg-pill-on")
+                    self.toggle_desc.set_text(
+                        f"Charging stopped at {st['stop_threshold']}%. Running directly from AC power."
+                    )
+                elif st["ac_online"]:
+                    self._set_pill(f"ON • LIMIT {st['stop_threshold']}%", "vcg-pill-on")
+                    self.toggle_desc.set_text(
+                        f"Charging up to {st['stop_threshold']}% (resumes below {st['start_threshold']}%)."
+                    )
+                else:
+                    self._set_pill("ON • BATTERY", "vcg-pill-on")
+                    self.toggle_desc.set_text(
+                        f"On battery power. Will cap charging at {st['stop_threshold']}% when plugged in."
+                    )
+            else:
+                self._set_pill("OFF • NORMAL 100%", "vcg-pill-off")
+                self.toggle_desc.set_text(
+                    "Disabled. Laptop charges normally up to 100%."
+                )
+
+        self.reinstall_btn.set_sensitive(not self._busy and st["board_supported"])
+        self.uninstall_btn.set_sensitive(
+            not self._busy and (st["dkms_installed"] or st["system_installed"])
+        )
+
