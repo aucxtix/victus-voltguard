@@ -288,3 +288,100 @@ class TestGtkGui(unittest.TestCase):
         self.dmi.mkdir(parents=True)
 
         (self.dmi / "board_vendor").write_text("HP\n")
+        (self.dmi / "board_name").write_text("8DCD\n")
+        (self.dmi / "product_name").write_text("Victus by HP\n")
+        (self.dmi / "bios_version").write_text("F.07\n")
+        (self.bat / "type").write_text("Battery\n")
+        (self.bat / "capacity").write_text("100\n")
+        (self.bat / "status").write_text("Full\n")
+        (self.bat / "power_now").write_text("0\n")
+        (self.bat / "voltage_now").write_text("12140000\n")
+        (self.bat / "energy_full").write_text("45680000\n")
+        (self.bat / "energy_full_design").write_text("52552000\n")
+        (self.bat / "charge_behaviour").write_text("auto [inhibit-charge] force-discharge\n")
+        (self.ac / "type").write_text("Mains\n")
+        (self.ac / "online").write_text("1\n")
+
+        os.environ["VCG_POWER_SUPPLY_ROOT"] = str(self.psy)
+        os.environ["VCG_DMI_ROOT"] = str(self.dmi)
+        os.environ["VCG_CONFIG_PATH"] = str(self.cfg)
+        os.environ["VCG_SKIP_ROOT_CHECK"] = "1"
+        os.environ["VCG_SKIP_SYSTEMCTL"] = "1"
+
+        import victus_charge_ctl as ctl
+        import victus_charge_guard_gui as gui
+        self.ctl = importlib.reload(ctl)
+        self.gui = importlib.reload(gui)
+
+    def tearDown(self) -> None:
+        for key in (
+            "VCG_POWER_SUPPLY_ROOT",
+            "VCG_DMI_ROOT",
+            "VCG_CONFIG_PATH",
+            "VCG_SKIP_ROOT_CHECK",
+            "VCG_SKIP_SYSTEMCTL",
+        ):
+            os.environ.pop(key, None)
+        self.tmp.cleanup()
+
+    def test_gui_displays_power_input_and_states(self) -> None:
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            self.skipTest("No display server for GTK window test")
+
+        self.ctl.write_config(True, 75, 80)
+        win = self.gui.VictusChargeGuardWindow()
+        try:
+            self.assertEqual(win.val_capacity.get_text(), "100%")
+            self.assertEqual(win.val_bat_status.get_text(), "Full")
+            self.assertEqual(win.val_ac.get_text(), "Connected (Mains AC)")
+            self.assertEqual(win.val_power_input.get_text(), "Direct AC (0.0 W to Battery)")
+            self.assertIn("12.14 V", win.val_health.get_text())
+            self.assertIn("86.9% Health", win.val_health.get_text())
+            self.assertTrue(win.guard_switch.get_sensitive())
+            self.assertTrue(win.guard_switch.get_active())
+
+            # Simulate Charging at 42.5 W
+            (self.bat / "status").write_text("Charging\n")
+            (self.bat / "power_now").write_text("42500000\n")
+            (self.bat / "charge_behaviour").write_text("[auto] inhibit-charge force-discharge\n")
+            win.refresh_status()
+            self.assertEqual(win.val_power_input.get_text(), "+42.5 W (Charging)")
+
+            # Simulate Unplugged drawing 28.2 W
+            (self.ac / "online").write_text("0\n")
+            (self.bat / "status").write_text("Discharging\n")
+            (self.bat / "power_now").write_text("28200000\n")
+            win.refresh_status()
+            self.assertEqual(win.val_ac.get_text(), "Unplugged")
+            self.assertEqual(win.val_power_input.get_text(), "-28.2 W (Battery Draw)")
+
+            # Invalid threshold input rejected safely
+            win.spin_start.set_value(90)
+            win.spin_stop.set_value(80)
+            win._on_apply_thresholds(win.apply_thresh_btn)
+            self.assertIn("Invalid limits", win.feedback_label.get_text())
+        finally:
+            win.destroy()
+
+
+class TestStaticAssets(unittest.TestCase):
+    def test_polkit_xml_valid(self) -> None:
+        tree = ET.parse(ROOT / "system" / "com.victus.chargeguard.policy")
+        actions = [el.attrib["id"] for el in tree.findall(".//action")]
+        self.assertIn("com.victus.chargeguard.toggle", actions)
+        self.assertIn("com.victus.chargeguard.manage", actions)
+
+    def test_shell_scripts_syntax(self) -> None:
+        for script in ROOT.glob("**/*.sh"):
+            res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, msg=f"{script}: {res.stderr}")
+        for script in (
+            ROOT / "backend" / "victus-charge-guard-toggle",
+            ROOT / "system" / "victus-charge-guard-sleep",
+        ):
+            res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, msg=f"{script}: {res.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
