@@ -513,3 +513,31 @@ def disable_guard() -> str:
         return "Guard disabled. Restored normal charging (100%)."
     return "Guard disabled."
 
+
+def _repo_root_from_source(source_arg: str | None) -> Path:
+    candidates = []
+    if source_arg:
+        candidates.append(Path(source_arg).resolve())
+    candidates.append(Path(__file__).resolve().parent.parent)
+    candidates.append(GLOBAL_SHARE_DIR)
+    for root in candidates:
+        if (root / "driver" / "hp-wmi.c").is_file():
+            return root
+    raise FileNotFoundError("Could not find driver/hp-wmi.c in source or /usr/share/victus-charge-guard")
+
+
+def _validate_dkms_prereqs() -> None:
+    vendor = _read_text(DMI_ROOT / "board_vendor") or ""
+    board = _read_text(DMI_ROOT / "board_name") or ""
+    if (vendor, board) not in ALLOWED_BOARDS:
+        raise RuntimeError(
+            f"Unsupported board {vendor}/{board}. Supported: {sorted(ALLOWED_BOARDS)}"
+        )
+    for cmd in ("dkms", "make", "gcc", "depmod", "modprobe", "udevadm", "systemctl"):
+        if not shutil.which(cmd):
+            raise RuntimeError(f"Required system tool missing: {cmd}")
+    uname_r = os.uname().release
+    kbuild = Path(f"/lib/modules/{uname_r}/build/include/config/auto.conf")
+    if not kbuild.is_file():
+        raise RuntimeError(f"Kernel headers not found for {uname_r}: {kbuild}")
+
