@@ -204,3 +204,42 @@ class VictusChargeGuardWindow(Gtk.Window):
         self.feedback_label.get_style_context().add_class("vcg-subtitle")
         outer.pack_start(self.feedback_label, False, False, 0)
 
+        # Maintenance / Thresholds / Log Expander
+        self.expander = Gtk.Expander(label="Thresholds, Driver & Maintenance")
+        exp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+
+        thresh_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_start = Gtk.Label(label="Resume %:", xalign=0)
+        self.spin_start = Gtk.SpinButton.new_with_range(20, 99, 1)
+        lbl_stop = Gtk.Label(label="Stop %:", xalign=0)
+        self.spin_stop = Gtk.SpinButton.new_with_range(21, 100, 1)
+        self.apply_thresh_btn = Gtk.Button(label="Apply Limits")
+        self.apply_thresh_btn.connect("clicked", self._on_apply_thresholds)
+        thresh_row.pack_start(lbl_start, False, False, 0)
+        thresh_row.pack_start(self.spin_start, False, False, 0)
+        thresh_row.pack_start(lbl_stop, False, False, 0)
+        thresh_row.pack_start(self.spin_stop, False, False, 0)
+        thresh_row.pack_end(self.apply_thresh_btn, False, False, 0)
+        exp_box.pack_start(thresh_row, False, False, 0)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.reinstall_btn = Gtk.Button(label="Rebuild / Update Driver")
+        self.reinstall_btn.connect("clicked", self._on_install_driver)
+        self.uninstall_btn = Gtk.Button(label="Uninstall Driver")
+        self.uninstall_btn.connect("clicked", self._on_uninstall_driver)
+        btn_row.pack_start(self.reinstall_btn, True, True, 0)
+        btn_row.pack_start(self.uninstall_btn, True, True, 0)
+        exp_box.pack_start(btn_row, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_min_content_height(100)
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.log_view.get_style_context().add_class("vcg-log")
+        scroll.add(self.log_view)
+        exp_box.pack_start(scroll, True, True, 0)
+
+        self.expander.add(exp_box)
+        outer.pack_start(self.expander, True, True, 0)
+
