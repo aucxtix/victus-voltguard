@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Narrow root wrapper for polkit passwordless ON/OFF toggling by active desktop user.
+set -euo pipefail
+
+CTL_BIN="/usr/local/bin/victus-charge-ctl"
+if [[ ! -x "$CTL_BIN" ]] && [[ -x "/usr/bin/victus-charge-ctl" ]]; then
+    CTL_BIN="/usr/bin/victus-charge-ctl"
+fi
+
+case "${1:-}" in
+    enable|disable)
+        exec "$CTL_BIN" "$1"
+        ;;
+    *)
+        echo "Usage: $0 {enable|disable}" >&2
+        exit 2
+        ;;
+esac
