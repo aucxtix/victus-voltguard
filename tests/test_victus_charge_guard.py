@@ -158,3 +158,133 @@ class TestVictusChargeController(unittest.TestCase):
         (usbc / "current_now").write_text("0\n")
         (usbc / "voltage_max").write_text("20000000\n")
         (usbc / "current_max").write_text("5000000\n")
+        (self.bat / "status").write_text("Not charging\n")
+        (self.bat / "power_now").write_text("0\n")
+        st = self.ctl.get_status()
+        self.assertEqual(st["ac_negotiated_w"], 100.0)
+        self.assertEqual(st["power_input_display"], "PD 100 W (Direct AC)")
+
+    def test_power_fallbacks_current_and_hwmon(self) -> None:
+        # Remove power_now, supply current_now * voltage_now
+        (self.bat / "power_now").unlink()
+        (self.bat / "current_now").write_text("-2500000\n")
+        (self.bat / "voltage_now").write_text("12000000\n")
+        st = self.ctl.get_status()
+        self.assertEqual(st["battery_power_w"], 30.0)
+
+        # Remove current_now, supply hwmon3/power1_input
+        (self.bat / "current_now").unlink()
+        hw = self.bat / "hwmon3"
+        hw.mkdir()
+        (hw / "power1_input").write_text("22400000\n")
+        st = self.ctl.get_status()
+        self.assertEqual(st["battery_power_w"], 22.4)
+
+    def test_non_bat0_and_threshold_mode(self) -> None:
+        shutil.rmtree(self.bat)
+        shutil.rmtree(self.ac)
+        bat1 = self.psy / "BAT1"
+        ac0 = self.psy / "AC0"
+        bat1.mkdir()
+        ac0.mkdir()
+        (self.dmi / "board_vendor").write_text("LENOVO\n")
+        (self.dmi / "board_name").write_text("ThinkPad\n")
+        (bat1 / "type").write_text("Battery\n")
+        (bat1 / "present").write_text("1\n")
+        (bat1 / "capacity").write_text("60\n")
+        (bat1 / "status").write_text("Charging\n")
+        (bat1 / "power_now").write_text("25000000\n")
+        (bat1 / "charge_control_end_threshold").write_text("100\n")
+        (bat1 / "charge_control_start_threshold").write_text("0\n")
+        (ac0 / "type").write_text("Mains\n")
+        (ac0 / "online").write_text("1\n")
+
+        st = self.ctl.get_status()
+        self.assertTrue(st["charge_control_ready"])
+        self.assertEqual(st["control_mode"], "threshold")
+        self.assertEqual(st["battery_name"], "BAT1")
+
+        msg = self.ctl.enable_guard()
+        self.assertIn("80%", msg)
+        self.assertEqual((bat1 / "charge_control_end_threshold").read_text().strip(), "80")
+        self.assertEqual((bat1 / "charge_control_start_threshold").read_text().strip(), "75")
+
+        msg_off = self.ctl.disable_guard()
+        self.assertIn("100%", msg_off)
+        self.assertEqual((bat1 / "charge_control_end_threshold").read_text().strip(), "100")
+
+    def test_corrupt_sysfs_never_crashes_status_and_invalid_inputs_fail(self) -> None:
+        (self.bat / "capacity").write_text("not-a-number\n")
+        (self.bat / "power_now").write_text("N/A\n")
+        (self.bat / "voltage_now").write_text("bad\n")
+        (self.bat / "cycle_count").write_text("-9\n")
+        st = self.ctl.get_status()
+        self.assertIsNone(st["capacity"])
+        self.assertIsNone(st["battery_power_w"])
+        self.assertIsNone(st["battery_voltage_v"])
+        self.assertIsNone(st["cycle_count"])
+
+        self.ctl.write_config(True, 75, 80)
+        (self.bat / "capacity").write_text("150\n")
+        with self.assertRaises(RuntimeError):
+            self.ctl.apply_policy()
+
+        with self.assertRaises(ValueError):
+            self.ctl.write_config(True, 85, 80)
+        with self.assertRaises(ValueError):
+            self.ctl.write_config(True, 10, 80)
+        with self.assertRaises(ValueError):
+            self.ctl.write_config(True, 75, 105)
+
+    def test_disabled_guard_does_not_touch_hardware(self) -> None:
+        self.ctl.write_config(False, 75, 80)
+        self._set_behaviour("auto")
+        (self.bat / "capacity").write_text("95\n")
+        res = self.ctl.apply_policy()
+        self.assertIn("disabled", res)
+        self.assertIn("[auto]", (self.bat / "charge_behaviour").read_text())
+
+    def test_cli_end_to_end(self) -> None:
+        env = dict(os.environ)
+        cli = [sys.executable, str(BACKEND_DIR / "victus_charge_ctl.py")]
+
+        r_status = subprocess.run([*cli, "status", "--json"], env=env, capture_output=True, text=True)
+        self.assertEqual(r_status.returncode, 0, r_status.stderr)
+        data = json.loads(r_status.stdout)
+        self.assertEqual(data["power_input_display"], "+15.0 W (Charging)")
+
+        r_bad = subprocess.run([*cli, "set-thresholds", "90", "80"], env=env, capture_output=True, text=True)
+        self.assertNotEqual(r_bad.returncode, 0)
+
+        r_thresh = subprocess.run([*cli, "set-thresholds", "65", "85"], env=env, capture_output=True, text=True)
+        self.assertEqual(r_thresh.returncode, 0, r_thresh.stderr)
+        self.assertEqual(self.ctl.read_config()["STOP_THRESHOLD"], 85)
+
+        r_en = subprocess.run([*cli, "enable"], env=env, capture_output=True, text=True)
+        self.assertEqual(r_en.returncode, 0, r_en.stderr)
+
+        r_dis = subprocess.run([*cli, "disable"], env=env, capture_output=True, text=True)
+        self.assertEqual(r_dis.returncode, 0, r_dis.stderr)
+
+    def test_root_check_enforced_when_not_skipped(self) -> None:
+        if os.geteuid() == 0:
+            self.skipTest("Running as root")
+        os.environ.pop("VCG_SKIP_ROOT_CHECK", None)
+        with self.assertRaises(PermissionError):
+            self.ctl.enable_guard()
+
+
+class TestGtkGui(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.psy = self.base / "power_supply"
+        self.bat = self.psy / "BAT0"
+        self.ac = self.psy / "ADP1"
+        self.dmi = self.base / "dmi"
+        self.cfg = self.base / "victus-charge-guard.conf"
+        self.bat.mkdir(parents=True)
+        self.ac.mkdir(parents=True)
+        self.dmi.mkdir(parents=True)
+
+        (self.dmi / "board_vendor").write_text("HP\n")
