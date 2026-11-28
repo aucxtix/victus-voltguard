@@ -202,3 +202,51 @@ def write_config(enabled: bool, start_threshold: int, stop_threshold: int, path:
     os.chmod(tmp_path, 0o644)
     tmp_path.replace(path)
 
+
+def _is_module_loaded(mod_name: str = "hp_wmi") -> bool:
+    proc_modules = _read_text(Path("/proc/modules"))
+    if not proc_modules:
+        return False
+    return any(line.split(" ", 1)[0] == mod_name for line in proc_modules.splitlines())
+
+
+def _is_dkms_installed() -> bool:
+    dkms_dir = Path(f"/var/lib/dkms/{DKMS_NAME}/{DKMS_VERSION}")
+    if not dkms_dir.exists():
+        return False
+    if not shutil.which("dkms"):
+        return False
+    res = _run(["dkms", "status", f"{DKMS_NAME}/{DKMS_VERSION}"], check=False, capture=True)
+    return res.returncode == 0 and "installed" in res.stdout.lower()
+
+
+def _is_timer_active() -> bool:
+    if os.environ.get("VCG_SKIP_SYSTEMCTL") == "1":
+        return bool(read_config().get("ENABLED", 0))
+    if not shutil.which("systemctl"):
+        return False
+    res = _run(["systemctl", "is-active", "--quiet", f"{APP_NAME}.timer"], check=False)
+    return res.returncode == 0
+
+
+def _is_system_installed() -> bool:
+    ctl_ok = any(p.exists() for p in INSTALLED_CTL_CANDIDATES)
+    timer_ok = any((d / f"{APP_NAME}.timer").exists() for d in SYSTEMD_DIRS)
+    return ctl_ok and timer_ok
+
+
+def get_installed_ctl() -> Path | None:
+    """Return the installed CLI path if present."""
+    for path in INSTALLED_CTL_CANDIDATES:
+        if path.exists():
+            return path
+    return None
+
+
+def get_installed_toggle() -> Path | None:
+    """Return the installed polkit toggle wrapper path if present."""
+    for path in INSTALLED_TOGGLE_CANDIDATES:
+        if path.exists():
+            return path
+    return None
+
