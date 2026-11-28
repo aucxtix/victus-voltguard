@@ -471,3 +471,26 @@ def apply_policy(force: bool = False) -> str:
         f"{bat.name} exposes neither charge_behaviour (auto/inhibit-charge) nor charge_control_end_threshold"
     )
 
+
+def _systemctl(args: list[str], check: bool = True) -> None:
+    if os.environ.get("VCG_SKIP_SYSTEMCTL") == "1":
+        return
+    _run(["systemctl", *args], check=check)
+
+
+def enable_guard() -> str:
+    """Turn Charge Guard ON and apply immediately."""
+    _require_root()
+    status = get_status()
+    if not status["charge_control_ready"]:
+        raise RuntimeError(
+            "Kernel driver charge_behaviour interface is not active. "
+            "Install the kernel driver (and reboot if prompted) first."
+        )
+    cfg = read_config()
+    write_config(True, cfg["START_THRESHOLD"], cfg["STOP_THRESHOLD"])
+    if status["system_installed"]:
+        _systemctl(["enable", "--now", f"{APP_NAME}.timer"])
+    msg = apply_policy(force=True)
+    return f"Guard enabled. {msg}"
+
