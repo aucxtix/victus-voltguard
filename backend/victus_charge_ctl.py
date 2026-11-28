@@ -250,3 +250,20 @@ def get_installed_toggle() -> Path | None:
             return path
     return None
 
+
+def _detect_control_mode(bat: Path) -> tuple[str | None, str | None, list[str], int | None]:
+    raw_behaviour = _read_text(bat / "charge_behaviour")
+    current_behaviour, available_behaviours = parse_charge_behaviour(raw_behaviour)
+    if (
+        current_behaviour is not None
+        and "auto" in available_behaviours
+        and "inhibit-charge" in available_behaviours
+    ):
+        return "charge_behaviour", current_behaviour, available_behaviours, None
+
+    end_thresh = _read_int(bat / "charge_control_end_threshold")
+    if end_thresh is not None:
+        return "threshold", f"threshold:{end_thresh}%", ["threshold"], end_thresh
+
+    return None, current_behaviour, available_behaviours, None
+
