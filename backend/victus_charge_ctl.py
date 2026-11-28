@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Victus Charge Guard backend controller and DKMS driver manager."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+APP_NAME = "victus-charge-guard"
+APP_VERSION = "1.1.0"
+DKMS_NAME = "victus-charge-guard"
+DKMS_VERSION = "1.0.0"
+
+DEFAULT_STOP = 80
+DEFAULT_START = 75
+
+POWER_SUPPLY_ROOT = Path(os.environ.get("VCG_POWER_SUPPLY_ROOT", "/sys/class/power_supply"))
+DMI_ROOT = Path(os.environ.get("VCG_DMI_ROOT", "/sys/class/dmi/id"))
+CONFIG_PATH = Path(os.environ.get("VCG_CONFIG_PATH", "/etc/victus-charge-guard.conf"))
+DKMS_SRC_DIR = Path(f"/usr/src/{DKMS_NAME}-{DKMS_VERSION}")
+
+INSTALLED_CTL_CANDIDATES = (
+    Path("/usr/local/bin/victus-charge-ctl"),
+    Path("/usr/bin/victus-charge-ctl"),
+)
+INSTALLED_CTL_PATH = Path("/usr/local/bin/victus-charge-ctl")
+INSTALLED_TOGGLE_CANDIDATES = (
+    Path("/usr/local/libexec/victus-charge-guard-toggle"),
+    Path("/usr/libexec/victus-charge-guard/victus-charge-guard-toggle"),
+)
+INSTALLED_TOGGLE_PATH = Path("/usr/local/libexec/victus-charge-guard-toggle")
+SYSTEMD_DIRS = (Path("/etc/systemd/system"), Path("/lib/systemd/system"), Path("/usr/lib/systemd/system"))
+SYSTEMD_DIR = Path("/etc/systemd/system")
+SLEEP_HOOK_PATH = Path("/usr/lib/systemd/system-sleep/victus-charge-guard")
+UDEV_RULE_PATH = Path("/etc/udev/rules.d/99-victus-charge-guard.rules")
+POLKIT_POLICY_PATH = Path("/usr/share/polkit-1/actions/com.victus.chargeguard.policy")
+GLOBAL_SHARE_DIR = Path("/usr/share/victus-charge-guard")
+
+ALLOWED_BOARDS = {("HP", "8DCD")}
+AC_SUPPLY_TYPES = {"Mains", "USB", "USB_PD", "USB_DCP", "USB_CDP", "USB_ACA"}
+
