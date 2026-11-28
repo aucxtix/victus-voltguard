@@ -159,3 +159,46 @@ def _read_supply_max_power_w(supply_dir: Path) -> float | None:
         return round((cur_max * volt_max) / 1_000_000_000_000, 1)
     return None
 
+
+def read_config(path: Path = CONFIG_PATH) -> dict[str, int]:
+    """Read key=value configuration with safe defaults."""
+    cfg = {
+        "ENABLED": 0,
+        "STOP_THRESHOLD": DEFAULT_STOP,
+        "START_THRESHOLD": DEFAULT_START,
+    }
+    raw = _read_text(path)
+    if not raw:
+        return cfg
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if key in cfg and val.isdigit():
+            cfg[key] = int(val)
+    if not (20 <= cfg["START_THRESHOLD"] < cfg["STOP_THRESHOLD"] <= 100):
+        cfg["START_THRESHOLD"] = DEFAULT_START
+        cfg["STOP_THRESHOLD"] = DEFAULT_STOP
+    cfg["ENABLED"] = 1 if cfg["ENABLED"] else 0
+    return cfg
+
+
+def write_config(enabled: bool, start_threshold: int, stop_threshold: int, path: Path = CONFIG_PATH) -> None:
+    """Atomically write configuration file."""
+    if not (20 <= start_threshold < stop_threshold <= 100):
+        raise ValueError(f"Invalid thresholds: start={start_threshold}, stop={stop_threshold}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".tmp")
+    content = (
+        "# Victus Charge Guard configuration\n"
+        f"ENABLED={1 if enabled else 0}\n"
+        f"STOP_THRESHOLD={stop_threshold}\n"
+        f"START_THRESHOLD={start_threshold}\n"
+    )
+    tmp_path.write_text(content, encoding="utf-8")
+    os.chmod(tmp_path, 0o644)
+    tmp_path.replace(path)
+
