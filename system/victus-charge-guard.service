@@ -1,0 +1,7 @@
+[Unit]
+Description=Victus Charge Guard (80%% battery charge limit controller)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/victus-charge-ctl apply
