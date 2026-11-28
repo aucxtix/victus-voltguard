@@ -494,3 +494,22 @@ def enable_guard() -> str:
     msg = apply_policy(force=True)
     return f"Guard enabled. {msg}"
 
+
+def disable_guard() -> str:
+    """Turn Charge Guard OFF and immediately restore normal charging."""
+    _require_root()
+    cfg = read_config()
+    write_config(False, cfg["START_THRESHOLD"], cfg["STOP_THRESHOLD"])
+    _systemctl(["disable", "--now", f"{APP_NAME}.timer"], check=False)
+    _systemctl(["stop", f"{APP_NAME}.service"], check=False)
+
+    bat = _find_battery_dir()
+    control_mode, _, _, _ = _detect_control_mode(bat)
+    if control_mode == "charge_behaviour":
+        _write_charge_behaviour(bat, "auto")
+        return "Guard disabled. Restored normal charging (auto)."
+    if control_mode == "threshold":
+        _write_charge_thresholds(bat, 95, 100)
+        return "Guard disabled. Restored normal charging (100%)."
+    return "Guard disabled."
+
