@@ -396,3 +396,27 @@ def get_status() -> dict[str, Any]:
         "start_threshold": cfg["START_THRESHOLD"],
     }
 
+
+def _write_charge_behaviour(bat: Path, target: str) -> None:
+    bat_behaviour = bat / "charge_behaviour"
+    raw = _read_text(bat_behaviour)
+    current, available = parse_charge_behaviour(raw)
+    if current is None or target not in available:
+        raise RuntimeError(
+            f"Cannot write '{target}' to {bat_behaviour}: available={available or 'none'}"
+        )
+    if current == target:
+        return
+    bat_behaviour.write_text(f"{target}\n", encoding="utf-8")
+
+
+def _write_charge_thresholds(bat: Path, start_thresh: int, stop_thresh: int) -> None:
+    end_path = bat / "charge_control_end_threshold"
+    start_path = bat / "charge_control_start_threshold"
+    if start_path.exists():
+        try:
+            start_path.write_text(f"{start_thresh}\n", encoding="utf-8")
+        except OSError:
+            pass
+    end_path.write_text(f"{stop_thresh}\n", encoding="utf-8")
+
