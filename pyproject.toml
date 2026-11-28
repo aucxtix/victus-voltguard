@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "victus-charge-guard"
+version = "1.1.0"
+description = "Linux battery charge limit controller and live power telemetry GTK3 app"
+readme = "README.md"
+license = {text = "GPL-2.0-or-later"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Victus Charge Guard Contributors"}
+]
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Hardware",
+]
+
+[project.scripts]
+victus-charge-ctl = "backend.victus_charge_ctl:main"
+victus-charge-guard = "app.victus_charge_guard_gui:main"
+
+[tool.setuptools]
+packages = ["app", "backend"]
