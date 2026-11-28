@@ -148,3 +148,14 @@ class VictusChargeGuardWindow(Gtk.Window):
         header.pack_end(self.status_pill, False, False, 0)
         outer.pack_start(header, False, False, 0)
 
+        # Setup / Driver Banner (hidden once charge control is ready)
+        self.setup_banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.setup_banner.get_style_context().add_class("vcg-banner-warn")
+        self.setup_msg = Gtk.Label(xalign=0)
+        self.setup_msg.set_line_wrap(True)
+        self.setup_btn = Gtk.Button(label="Install Hardware Driver & Service")
+        self.setup_btn.connect("clicked", self._on_install_driver)
+        self.setup_banner.pack_start(self.setup_msg, False, False, 0)
+        self.setup_banner.pack_start(self.setup_btn, False, False, 0)
+        outer.pack_start(self.setup_banner, False, False, 0)
+
