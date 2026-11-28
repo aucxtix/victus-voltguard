@@ -420,3 +420,54 @@ def _write_charge_thresholds(bat: Path, start_thresh: int, stop_thresh: int) -> 
             pass
     end_path.write_text(f"{stop_thresh}\n", encoding="utf-8")
 
+
+def apply_policy(force: bool = False) -> str:
+    """Enforce hysteresis charging policy if enabled."""
+    _require_root()
+    cfg = read_config()
+    if not force and not cfg["ENABLED"]:
+        return "disabled: no hardware change made"
+
+    bat = _find_battery_dir()
+    ac_supplies = _find_ac_supplies()
+
+    capacity = _read_int(bat / "capacity")
+    if capacity is None:
+        raise RuntimeError(f"Missing or invalid {bat.name}/capacity")
+    if not (0 <= capacity <= 100):
+        raise RuntimeError(f"Battery capacity out of range: {capacity}")
+
+    ac_vals = [_read_text(s / "online") for s in ac_supplies]
+    valid_ac = [v for v in ac_vals if v in ("0", "1")]
+    if not valid_ac:
+        raise RuntimeError("Missing or invalid AC adapter online status")
+    ac_online = "1" in valid_ac
+
+    control_mode, current, _, end_thresh = _detect_control_mode(bat)
+    if control_mode == "charge_behaviour":
+        assert current is not None
+        target: str | None = None
+        if not ac_online:
+            target = "auto"
+        elif capacity >= cfg["STOP_THRESHOLD"]:
+            target = "inhibit-charge"
+        elif capacity <= cfg["START_THRESHOLD"]:
+            target = "auto"
+
+        if target and target != current:
+            _write_charge_behaviour(bat, target)
+            return f"Battery {capacity}%, AC {int(ac_online)}: set {target}"
+        return f"Battery {capacity}%, AC {int(ac_online)}: kept {current}"
+
+    if control_mode == "threshold":
+        target_end = cfg["STOP_THRESHOLD"]
+        target_start = cfg["START_THRESHOLD"]
+        if end_thresh != target_end:
+            _write_charge_thresholds(bat, target_start, target_end)
+            return f"Battery {capacity}%, AC {int(ac_online)}: set threshold {target_start}%..{target_end}%"
+        return f"Battery {capacity}%, AC {int(ac_online)}: kept threshold {target_end}%"
+
+    raise RuntimeError(
+        f"{bat.name} exposes neither charge_behaviour (auto/inhibit-charge) nor charge_control_end_threshold"
+    )
+
