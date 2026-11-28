@@ -159,3 +159,27 @@ class VictusChargeGuardWindow(Gtk.Window):
         self.setup_banner.pack_start(self.setup_btn, False, False, 0)
         outer.pack_start(self.setup_banner, False, False, 0)
 
+        # Main Toggle Card
+        toggle_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        toggle_card.get_style_context().add_class("vcg-card")
+
+        toggle_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.toggle_title = Gtk.Label(label="80% Charge Limit (Direct AC Power)", xalign=0)
+        self.toggle_title.set_markup("<b>80% Charge Limit (Direct AC Power)</b>")
+        self.toggle_desc = Gtk.Label(
+            label="Stops battery charging at limit and runs from charger.",
+            xalign=0,
+        )
+        self.toggle_desc.set_line_wrap(True)
+        self.toggle_desc.get_style_context().add_class("vcg-subtitle")
+        toggle_text.pack_start(self.toggle_title, False, False, 0)
+        toggle_text.pack_start(self.toggle_desc, False, False, 0)
+
+        self.guard_switch = Gtk.Switch()
+        self.guard_switch.set_valign(Gtk.Align.CENTER)
+        self.guard_switch.connect("state-set", self._on_switch_toggled)
+
+        toggle_card.pack_start(toggle_text, True, True, 0)
+        toggle_card.pack_end(self.guard_switch, False, False, 0)
+        outer.pack_start(toggle_card, False, False, 0)
+
