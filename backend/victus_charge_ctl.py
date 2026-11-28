@@ -572,3 +572,49 @@ def _install_system_files(root: Path) -> None:
     if not CONFIG_PATH.exists():
         write_config(False, DEFAULT_START, DEFAULT_STOP)
 
+
+def install_driver(source_arg: str | None) -> int:
+    """Install DKMS hp-wmi driver, systemd units, udev rule, and polkit policy."""
+    _require_root()
+    _validate_dkms_prereqs()
+    root = _repo_root_from_source(source_arg)
+    driver_src = root / "driver"
+
+    print(f"[1/5] Preparing DKMS source in {DKMS_SRC_DIR}...")
+    if _is_dkms_installed() or Path(f"/var/lib/dkms/{DKMS_NAME}/{DKMS_VERSION}").exists():
+        _run(["dkms", "remove", "-m", DKMS_NAME, "-v", DKMS_VERSION, "--all"], check=False)
+    if DKMS_SRC_DIR.exists():
+        shutil.rmtree(DKMS_SRC_DIR)
+    DKMS_SRC_DIR.mkdir(parents=True, exist_ok=True)
+    for fname in ("hp-wmi.c", "Makefile", "build-module.sh", "dkms.conf"):
+        shutil.copy2(driver_src / fname, DKMS_SRC_DIR / fname)
+    os.chmod(DKMS_SRC_DIR / "build-module.sh", 0o755)
+
+    print("[2/5] Building & installing DKMS module...")
+    _run(["dkms", "add", "-m", DKMS_NAME, "-v", DKMS_VERSION])
+    _run(["dkms", "build", "-m", DKMS_NAME, "-v", DKMS_VERSION])
+    _run(["dkms", "install", "-m", DKMS_NAME, "-v", DKMS_VERSION, "--force"])
+    _run(["depmod", "-a"])
+
+    print("[3/5] Installing controller, systemd service/timer, udev & polkit rules...")
+    _install_system_files(root)
+    _systemctl(["daemon-reload"])
+    _run(["udevadm", "control", "--reload-rules"], check=False)
+
+    print("[4/5] Attempting live reload of hp_wmi kernel module...")
+    unload = _run(["modprobe", "-r", "hp_wmi"], check=False, capture=True)
+    if unload.returncode == 0:
+        load = _run(["modprobe", "hp_wmi"], check=False, capture=True)
+        if load.returncode != 0:
+            print(f"Warning: modprobe hp_wmi returned {load.returncode}: {load.stderr.strip()}")
+    else:
+        print(f"Note: could not unload hp_wmi live ({unload.stderr.strip()}). Reboot required.")
+
+    print("[5/5] Verifying charge_behaviour sysfs interface...")
+    status = get_status()
+    if status["charge_control_ready"]:
+        print("SUCCESS: Driver active! battery charge control is ready.")
+        return 0
+    print("INSTALLED (REBOOT REQUIRED): DKMS installed, reboot to load the new hp_wmi driver.")
+    return 0
+
