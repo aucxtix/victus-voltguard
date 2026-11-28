@@ -388,3 +388,43 @@ class VictusChargeGuardWindow(Gtk.Window):
             not self._busy and (st["dkms_installed"] or st["system_installed"])
         )
 
+    def _ctl_pkexec_prefix(self) -> list[str]:
+        installed_ctl = ctl.get_installed_ctl()
+        if installed_ctl is not None:
+            return ["pkexec", str(installed_ctl)]
+        return ["pkexec", sys.executable, str(Path(ctl.__file__).resolve())]
+
+    def _run_privileged_async(self, cmd: list[str], start_msg: str, expand_log: bool = False) -> None:
+        self._set_busy(True)
+        self.feedback_label.set_text(start_msg)
+        if expand_log:
+            self.expander.set_expanded(True)
+            self.log_view.get_buffer().set_text("")
+
+        def worker() -> None:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            assert proc.stdout is not None
+            lines: list[str] = []
+            for line in proc.stdout:
+                lines.append(line)
+                GLib.idle_add(self._append_log, line)
+            rc = proc.wait()
+            summary = lines[-1].strip() if lines else f"Exited with code {rc}"
+            GLib.idle_add(self._on_cmd_finished, rc, summary)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_cmd_finished(self, rc: int, summary: str) -> None:
+        self._set_busy(False)
+        self._thresholds_initialized = False
+        if rc == 0:
+            self.feedback_label.set_text(summary)
+        else:
+            self.feedback_label.set_text(f"Action failed (code {rc}): {summary}")
+        self.refresh_status()
+
