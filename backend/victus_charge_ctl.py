@@ -267,3 +267,70 @@ def _detect_control_mode(bat: Path) -> tuple[str | None, str | None, list[str], 
 
     return None, current_behaviour, available_behaviours, None
 
+
+def get_status() -> dict[str, Any]:
+    """Collect hardware, driver, battery, AC power input, and guard status."""
+    bat = _find_battery_dir()
+    ac_supplies = _find_ac_supplies()
+
+    board_vendor = _read_text(DMI_ROOT / "board_vendor") or "Unknown"
+    board_name = _read_text(DMI_ROOT / "board_name") or "Unknown"
+    product_name = _read_text(DMI_ROOT / "product_name") or "Unknown"
+    bios_version = _read_text(DMI_ROOT / "bios_version") or "Unknown"
+
+    capacity = _read_int(bat / "capacity")
+    if capacity is not None and not (0 <= capacity <= 100):
+        capacity = None
+
+    online_states: list[tuple[Path, str | None]] = []
+    for supply in ac_supplies:
+        val = _read_text(supply / "online")
+        if val in ("0", "1"):
+            online_states.append((supply, val))
+
+    online_supplies = [s for s, v in online_states if v == "1"]
+    if online_supplies:
+        ac_online: bool | None = True
+    elif online_states:
+        ac_online = False
+    else:
+        ac_online = None
+
+    ac_source_type = "Unplugged"
+    ac_power_samples: list[float] = []
+    ac_pd_max_samples: list[float] = []
+    if ac_online is True:
+        types = {_read_text(s / "type") or "" for s in online_supplies}
+        ac_source_type = "USB-C PD" if any("USB" in t for t in types) else "Mains AC"
+        for supply in online_supplies:
+            p_w = _read_supply_power_w(supply)
+            if p_w is not None and p_w > 0:
+                ac_power_samples.append(p_w)
+            pd_w = _read_supply_max_power_w(supply)
+            if pd_w is not None and pd_w > 0:
+                ac_pd_max_samples.append(pd_w)
+    elif ac_online is None:
+        ac_source_type = "Unknown"
+
+    ac_power_w = round(sum(ac_power_samples), 2) if ac_power_samples else None
+    ac_negotiated_w = round(max(ac_pd_max_samples), 1) if ac_pd_max_samples else None
+
+    bat_status = _read_text(bat / "status") or "Unknown"
+    battery_power_w = _read_supply_power_w(bat)
+
+    volt_uv = _read_int(bat / "voltage_now")
+    battery_voltage_v = round(abs(volt_uv) / 1_000_000, 2) if volt_uv is not None else None
+
+    e_full = _read_int(bat / "energy_full") or _read_int(bat / "charge_full")
+    e_design = _read_int(bat / "energy_full_design") or _read_int(bat / "charge_full_design")
+    battery_health_pct: float | None = None
+    if e_full is not None and e_design is not None and e_design > 0 and e_full > 0:
+        battery_health_pct = round(min(100.0, (e_full / e_design) * 100.0), 1)
+
+    cycle_count = _read_int(bat / "cycle_count")
+    if cycle_count is not None and cycle_count < 0:
+        cycle_count = None
+
+    control_mode, current_behaviour, available_behaviours, end_thresh = _detect_control_mode(bat)
+    charge_control_ready = control_mode is not None
+
