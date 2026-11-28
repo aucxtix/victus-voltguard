@@ -114,3 +114,20 @@ def _find_battery_dir() -> Path:
             return candidates[0]
     return preferred
 
+
+def _find_ac_supplies() -> list[Path]:
+    """Locate all AC mains and USB-PD adapter directories in sysfs power_supply."""
+    supplies: list[Path] = []
+    if POWER_SUPPLY_ROOT.is_dir():
+        for entry in sorted(POWER_SUPPLY_ROOT.iterdir()):
+            if not entry.is_dir():
+                continue
+            stype = _read_text(entry / "type")
+            if stype in AC_SUPPLY_TYPES or entry.name.startswith(("ADP", "AC")):
+                supplies.append(entry)
+    if not supplies:
+        fallback = POWER_SUPPLY_ROOT / "ADP1"
+        if fallback.exists():
+            supplies.append(fallback)
+    return supplies
+
