@@ -1,0 +1,7 @@
+#!/bin/sh
+# Re-evaluate charging policy immediately after waking from suspend/hibernate.
+case "$1" in
+    post)
+        /usr/bin/systemctl start --no-block victus-charge-guard.service || true
+        ;;
+esac
