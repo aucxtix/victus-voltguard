@@ -618,3 +618,48 @@ def install_driver(source_arg: str | None) -> int:
     print("INSTALLED (REBOOT REQUIRED): DKMS installed, reboot to load the new hp_wmi driver.")
     return 0
 
+
+def uninstall_driver() -> int:
+    """Restore normal charging, remove systemd/udev/polkit files, and restore stock hp-wmi."""
+    _require_root()
+    print("[1/4] Disabling Charge Guard and restoring normal charging...")
+    try:
+        disable_guard()
+    except Exception as exc:
+        print(f"Warning during disable: {exc}")
+
+    print("[2/4] Removing systemd units, sleep hook, udev rule, and polkit policy...")
+    for path in (
+        SYSTEMD_DIR / f"{APP_NAME}.timer",
+        SYSTEMD_DIR / f"{APP_NAME}.service",
+        SLEEP_HOOK_PATH,
+        UDEV_RULE_PATH,
+        POLKIT_POLICY_PATH,
+        INSTALLED_TOGGLE_PATH,
+        CONFIG_PATH,
+    ):
+        if path.exists():
+            path.unlink()
+
+    _systemctl(["daemon-reload"], check=False)
+    _run(["udevadm", "control", "--reload-rules"], check=False)
+
+    print("[3/4] Removing DKMS module...")
+    _run(["dkms", "remove", "-m", DKMS_NAME, "-v", DKMS_VERSION, "--all"], check=False)
+    if DKMS_SRC_DIR.exists():
+        shutil.rmtree(DKMS_SRC_DIR)
+    _run(["depmod", "-a"])
+
+    print("[4/4] Reloading stock hp_wmi module...")
+    unload = _run(["modprobe", "-r", "hp_wmi"], check=False, capture=True)
+    if unload.returncode == 0:
+        _run(["modprobe", "hp_wmi"], check=False)
+    else:
+        print("Note: reboot to finish switching back to stock hp_wmi.")
+
+    if INSTALLED_CTL_PATH.exists():
+        INSTALLED_CTL_PATH.unlink()
+
+    print("SUCCESS: Victus Charge Guard uninstalled.")
+    return 0
+
