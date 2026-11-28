@@ -363,6 +363,41 @@ class TestGtkGui(unittest.TestCase):
         finally:
             win.destroy()
 
+    def test_switch_toggle_sync_and_revert(self) -> None:
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            self.skipTest("No display server for GTK window test")
+
+        self.ctl.write_config(False, 75, 80)
+        win = self.gui.VictusChargeGuardWindow()
+        try:
+            self.assertFalse(win.guard_switch.get_active())
+            self.assertFalse(win.guard_switch.get_state())
+
+            captured_cmds: list[tuple[list[str], bool]] = []
+            win._run_privileged_async = lambda cmd, _msg, expand_log=False, lock_switch=True: (  # type: ignore[method-assign]
+                captured_cmds.append((cmd, lock_switch))
+            )
+
+            # User toggles ON -> single smooth transition (returns False) & does not lock switch
+            win.guard_switch.set_active(True)
+            self.assertEqual(len(captured_cmds), 1)
+            self.assertEqual(captured_cmds[0][0][-1], "enable")
+            self.assertFalse(captured_cmds[0][1])
+
+            # Simulate backend succeeding -> both active and state stay True
+            self.ctl.write_config(True, 75, 80)
+            win._on_cmd_finished(0, "Guard enabled.")
+            self.assertTrue(win.guard_switch.get_active())
+            self.assertTrue(win.guard_switch.get_state())
+
+            # Simulate failed toggle OFF -> reverts both active and state back to True
+            win.guard_switch.set_active(False)
+            win._on_cmd_finished(126, "Dismissed")
+            self.assertTrue(win.guard_switch.get_active())
+            self.assertTrue(win.guard_switch.get_state())
+        finally:
+            win.destroy()
+
 
 class TestStaticAssets(unittest.TestCase):
     def test_polkit_xml_valid(self) -> None:

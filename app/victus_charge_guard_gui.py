@@ -110,6 +110,7 @@ class VictusChargeGuardWindow(Gtk.Window):
 
         self._updating_ui = False
         self._busy = False
+        self._busy_lock_switch = False
         self._thresholds_initialized = False
 
         self._apply_css()
@@ -269,13 +270,14 @@ class VictusChargeGuardWindow(Gtk.Window):
         end = buf.get_end_iter()
         buf.insert(end, text)
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, lock_switch: bool = True) -> None:
         self._busy = busy
+        self._busy_lock_switch = busy and lock_switch
         self.setup_btn.set_sensitive(not busy)
         self.reinstall_btn.set_sensitive(not busy)
         self.uninstall_btn.set_sensitive(not busy)
         self.apply_thresh_btn.set_sensitive(not busy)
-        if busy:
+        if self._busy_lock_switch:
             self.guard_switch.set_sensitive(False)
 
     def _on_tick(self) -> bool:
@@ -330,9 +332,12 @@ class VictusChargeGuardWindow(Gtk.Window):
         can_toggle = bool(st["charge_control_ready"])
         self._updating_ui = True
         try:
-            self.guard_switch.set_sensitive(can_toggle and not self._busy)
+            self.guard_switch.set_sensitive(can_toggle and not self._busy_lock_switch)
             target_active = bool(st["feature_enabled"]) if can_toggle else False
-            self.guard_switch.set_active(target_active)
+            if self.guard_switch.get_active() != target_active:
+                self.guard_switch.set_active(target_active)
+            if self.guard_switch.get_state() != target_active:
+                self.guard_switch.set_state(target_active)
         finally:
             self._updating_ui = False
 
@@ -394,8 +399,14 @@ class VictusChargeGuardWindow(Gtk.Window):
             return ["pkexec", str(installed_ctl)]
         return ["pkexec", sys.executable, str(Path(ctl.__file__).resolve())]
 
-    def _run_privileged_async(self, cmd: list[str], start_msg: str, expand_log: bool = False) -> None:
-        self._set_busy(True)
+    def _run_privileged_async(
+        self,
+        cmd: list[str],
+        start_msg: str,
+        expand_log: bool = False,
+        lock_switch: bool = True,
+    ) -> None:
+        self._set_busy(True, lock_switch=lock_switch)
         self.feedback_label.set_text(start_msg)
         if expand_log:
             self.expander.set_expanded(True)
@@ -439,11 +450,13 @@ class VictusChargeGuardWindow(Gtk.Window):
             cmd = ["pkexec", str(toggle_path), action]
         else:
             cmd = [*self._ctl_pkexec_prefix(), action]
+        # Let GTK perform one smooth native slide animation while running toggle without grey flicker.
         self._run_privileged_async(
             cmd,
             "Turning Charge Guard ON..." if state else "Turning Charge Guard OFF...",
+            lock_switch=False,
         )
-        return True
+        return False
 
     def _on_apply_thresholds(self, _button: Gtk.Button) -> None:
         start_val = int(self.spin_start.get_value())
