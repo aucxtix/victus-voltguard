@@ -183,3 +183,24 @@ class VictusChargeGuardWindow(Gtk.Window):
         toggle_card.pack_end(self.guard_switch, False, False, 0)
         outer.pack_start(toggle_card, False, False, 0)
 
+        # Live Telemetry Card (3x2 grid with dedicated Power Input display)
+        stats_card = Gtk.Grid()
+        stats_card.get_style_context().add_class("vcg-card")
+        stats_card.set_row_spacing(12)
+        stats_card.set_column_spacing(18)
+        stats_card.set_column_homogeneous(True)
+
+        self.val_capacity = self._add_metric(stats_card, 0, 0, "Battery Level")
+        self.val_bat_status = self._add_metric(stats_card, 1, 0, "Battery State")
+        self.val_ac = self._add_metric(stats_card, 0, 1, "AC Adapter")
+        self.val_power_input = self._add_metric(stats_card, 1, 1, "Power Input", accent=True)
+        self.val_behaviour = self._add_metric(stats_card, 0, 2, "Hardware Mode")
+        self.val_health = self._add_metric(stats_card, 1, 2, "Voltage & Health")
+        outer.pack_start(stats_card, False, False, 0)
+
+        # Feedback line
+        self.feedback_label = Gtk.Label(label="", xalign=0)
+        self.feedback_label.set_line_wrap(True)
+        self.feedback_label.get_style_context().add_class("vcg-subtitle")
+        outer.pack_start(self.feedback_label, False, False, 0)
+
