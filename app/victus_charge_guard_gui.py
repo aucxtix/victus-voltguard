@@ -243,3 +243,63 @@ class VictusChargeGuardWindow(Gtk.Window):
         self.expander.add(exp_box)
         outer.pack_start(self.expander, True, True, 0)
 
+    def _add_metric(
+        self, grid: Gtk.Grid, col: int, row: int, label_text: str, accent: bool = False
+    ) -> Gtk.Label:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        lbl = Gtk.Label(label=label_text, xalign=0)
+        lbl.get_style_context().add_class("vcg-metric-label")
+        val = Gtk.Label(label="—", xalign=0)
+        val.set_line_wrap(True)
+        val.get_style_context().add_class("vcg-metric-accent" if accent else "vcg-metric-value")
+        box.pack_start(lbl, False, False, 0)
+        box.pack_start(val, False, False, 0)
+        grid.attach(box, col, row, 1, 1)
+        return val
+
+    def _set_pill(self, text: str, style_class: str) -> None:
+        ctx = self.status_pill.get_style_context()
+        for cls in ("vcg-pill-on", "vcg-pill-off", "vcg-pill-warn"):
+            ctx.remove_class(cls)
+        ctx.add_class(style_class)
+        self.status_pill.set_text(text)
+
+    def _append_log(self, text: str) -> None:
+        buf = self.log_view.get_buffer()
+        end = buf.get_end_iter()
+        buf.insert(end, text)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.setup_btn.set_sensitive(not busy)
+        self.reinstall_btn.set_sensitive(not busy)
+        self.uninstall_btn.set_sensitive(not busy)
+        self.apply_thresh_btn.set_sensitive(not busy)
+        if busy:
+            self.guard_switch.set_sensitive(False)
+
+    def _on_tick(self) -> bool:
+        if not self._busy:
+            self.refresh_status()
+        return True
+
+    @staticmethod
+    def format_ac_label(st: dict) -> str:
+        if st["ac_online"] is True:
+            src = st.get("ac_source_type") or "Mains AC"
+            return f"Connected ({src})"
+        if st["ac_online"] is False:
+            return "Unplugged"
+        return "Unknown"
+
+    @staticmethod
+    def format_health_label(st: dict) -> str:
+        parts: list[str] = []
+        if st.get("battery_voltage_v") is not None:
+            parts.append(f"{st['battery_voltage_v']:.2f} V")
+        if st.get("battery_health_pct") is not None:
+            parts.append(f"{st['battery_health_pct']:.1f}% Health")
+        if st.get("cycle_count") is not None:
+            parts.append(f"{st['cycle_count']} cycles")
+        return "  •  ".join(parts) if parts else "Unavailable"
+
