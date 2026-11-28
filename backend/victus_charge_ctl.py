@@ -334,3 +334,65 @@ def get_status() -> dict[str, Any]:
     control_mode, current_behaviour, available_behaviours, end_thresh = _detect_control_mode(bat)
     charge_control_ready = control_mode is not None
 
+    if ac_power_w is not None and ac_power_w > 0:
+        power_input_w: float | None = ac_power_w
+        power_input_display = f"{ac_power_w:.1f} W ({ac_source_type})"
+    elif ac_online is True and bat_status == "Charging" and battery_power_w is not None and battery_power_w > 0:
+        power_input_w = battery_power_w
+        power_input_display = f"+{battery_power_w:.1f} W (Charging)"
+    elif ac_online is True and ac_negotiated_w is not None:
+        power_input_w = None
+        power_input_display = f"PD {ac_negotiated_w:.0f} W (Direct AC)"
+    elif ac_online is True:
+        power_input_w = None
+        power_input_display = "Direct AC (0.0 W to Battery)"
+    elif ac_online is False and battery_power_w is not None:
+        power_input_w = None
+        power_input_display = f"-{battery_power_w:.1f} W (Battery Draw)"
+    elif battery_power_w is not None:
+        power_input_w = None
+        power_input_display = f"{battery_power_w:.1f} W"
+    else:
+        power_input_w = None
+        power_input_display = "Unavailable"
+
+    cfg = read_config()
+    timer_active = _is_timer_active()
+    system_installed = _is_system_installed()
+    feature_enabled = bool(cfg["ENABLED"]) and (timer_active if system_installed else True)
+
+    return {
+        "board_vendor": board_vendor,
+        "board_name": board_name,
+        "product_name": product_name,
+        "bios_version": bios_version,
+        "board_supported": (board_vendor, board_name) in ALLOWED_BOARDS,
+        "driver_loaded": _is_module_loaded("hp_wmi"),
+        "dkms_installed": _is_dkms_installed(),
+        "system_installed": system_installed,
+        "charge_control_ready": charge_control_ready,
+        "control_mode": control_mode,
+        "battery_name": bat.name,
+        "current_behaviour": current_behaviour,
+        "available_behaviours": available_behaviours,
+        "hardware_end_threshold": end_thresh,
+        "capacity": capacity,
+        "ac_online": ac_online,
+        "ac_source_type": ac_source_type,
+        "ac_power_w": ac_power_w,
+        "ac_negotiated_w": ac_negotiated_w,
+        "battery_status": bat_status,
+        "power_now_w": battery_power_w,
+        "battery_power_w": battery_power_w,
+        "power_input_w": power_input_w,
+        "power_input_display": power_input_display,
+        "battery_voltage_v": battery_voltage_v,
+        "battery_health_pct": battery_health_pct,
+        "cycle_count": cycle_count,
+        "config_enabled": bool(cfg["ENABLED"]),
+        "timer_active": timer_active,
+        "feature_enabled": feature_enabled,
+        "stop_threshold": cfg["STOP_THRESHOLD"],
+        "start_threshold": cfg["START_THRESHOLD"],
+    }
+
