@@ -131,3 +131,31 @@ def _find_ac_supplies() -> list[Path]:
             supplies.append(fallback)
     return supplies
 
+
+def _read_supply_power_w(supply_dir: Path) -> float | None:
+    """Read instantaneous power in Watts from power_now, hwmon, or voltage*current."""
+    power_uw = _read_int(supply_dir / "power_now")
+    if power_uw is not None:
+        return round(abs(power_uw) / 1_000_000, 2)
+
+    cur_ua = _read_int(supply_dir / "current_now")
+    volt_uv = _read_int(supply_dir / "voltage_now")
+    if cur_ua is not None and volt_uv is not None:
+        return round((abs(cur_ua) * abs(volt_uv)) / 1_000_000_000_000, 2)
+
+    for hwmon_file in sorted(supply_dir.glob("hwmon*/power*_input")):
+        hw_uw = _read_int(hwmon_file)
+        if hw_uw is not None:
+            return round(abs(hw_uw) / 1_000_000, 2)
+
+    return None
+
+
+def _read_supply_max_power_w(supply_dir: Path) -> float | None:
+    """Read negotiated maximum power in Watts (e.g., USB-C PD voltage_max * current_max)."""
+    cur_max = _read_int(supply_dir / "current_max")
+    volt_max = _read_int(supply_dir / "voltage_max")
+    if cur_max and volt_max and cur_max > 0 and volt_max > 0:
+        return round((cur_max * volt_max) / 1_000_000_000_000, 1)
+    return None
+
