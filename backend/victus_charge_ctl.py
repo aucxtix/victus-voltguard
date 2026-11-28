@@ -541,3 +541,34 @@ def _validate_dkms_prereqs() -> None:
     if not kbuild.is_file():
         raise RuntimeError(f"Kernel headers not found for {uname_r}: {kbuild}")
 
+
+def _install_system_files(root: Path) -> None:
+    backend_ctl = root / "backend" / "victus_charge_ctl.py"
+    backend_toggle = root / "backend" / "victus-charge-guard-toggle"
+    sys_dir = root / "system"
+
+    INSTALLED_CTL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(backend_ctl, INSTALLED_CTL_PATH)
+    os.chmod(INSTALLED_CTL_PATH, 0o755)
+
+    INSTALLED_TOGGLE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(backend_toggle, INSTALLED_TOGGLE_PATH)
+    os.chmod(INSTALLED_TOGGLE_PATH, 0o755)
+
+    SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / f"{APP_NAME}.service", SYSTEMD_DIR / f"{APP_NAME}.service")
+    shutil.copy2(sys_dir / f"{APP_NAME}.timer", SYSTEMD_DIR / f"{APP_NAME}.timer")
+
+    SLEEP_HOOK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / "victus-charge-guard-sleep", SLEEP_HOOK_PATH)
+    os.chmod(SLEEP_HOOK_PATH, 0o755)
+
+    UDEV_RULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / "99-victus-charge-guard.rules", UDEV_RULE_PATH)
+
+    POLKIT_POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / "com.victus.chargeguard.policy", POLKIT_POLICY_PATH)
+
+    if not CONFIG_PATH.exists():
+        write_config(False, DEFAULT_START, DEFAULT_STOP)
+
