@@ -96,3 +96,21 @@ def parse_charge_behaviour(raw: str | None) -> tuple[str | None, list[str]]:
     return active, available
 
 
+def _find_battery_dir() -> Path:
+    """Locate the primary battery directory in sysfs power_supply."""
+    preferred = POWER_SUPPLY_ROOT / "BAT0"
+    if preferred.is_dir():
+        return preferred
+    if POWER_SUPPLY_ROOT.is_dir():
+        candidates: list[Path] = []
+        for entry in sorted(POWER_SUPPLY_ROOT.iterdir()):
+            if not entry.is_dir():
+                continue
+            if _read_text(entry / "type") == "Battery" or entry.name.startswith("BAT"):
+                if _read_text(entry / "present") != "0":
+                    return entry
+                candidates.append(entry)
+        if candidates:
+            return candidates[0]
+    return preferred
+
