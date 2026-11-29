@@ -861,6 +861,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_thresh.add_argument("start", type=int)
     p_thresh.add_argument("stop", type=int)
 
+    p_saver = sub.add_parser("true-saver", help="Toggle True Battery Saver (Power Saver + 60Hz)")
+    p_saver.add_argument("state", choices=("on", "off"))
+
     for cmd_name in ("install-driver", "install-service"):
         p_inst = sub.add_parser(cmd_name, help="Install driver/service and system integration")
         p_inst.add_argument("--source", default=None, help="Path to victus-voltguard directory")
@@ -899,6 +902,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(apply_policy(force=True))
             else:
                 print(f"Updated thresholds to {args.start}%..{args.stop}% (guard currently off).")
+            return 0
+        if args.cmd == "true-saver":
+            import victus_power_tune as tune
+            if args.state == "on":
+                if is_windows():
+                    _require_admin()
+                msgs = tune.enable_true_battery_saver(sys.modules[__name__])
+            else:
+                if is_windows():
+                    _require_admin()
+                msgs = tune.restore_ac_profile()
+            print("; ".join(msgs))
             return 0
         if args.cmd in ("install-driver", "install-service"):
             return install_driver(args.source)

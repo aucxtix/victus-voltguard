@@ -46,22 +46,34 @@ if (-not $SourceRoot -or -not (Test-Path (Join-Path $SourceRoot 'backend\victus_
 }
 
 function Find-Python3 {
-    foreach ($candidate in @('python', 'python3')) {
-        $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
-        if ($cmd) {
-            try {
-                $ver = & $cmd.Source -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
-                if ($ver -match '^3\.(1[0-9]|[2-9][0-9])') {
-                    return $cmd.Source
-                }
-            } catch {}
+    $candidates = @()
+    foreach ($name in @('python', 'python3')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -notlike '*\WindowsApps\*') {
+            $candidates += $cmd.Source
         }
     }
     $pyLauncher = Get-Command 'py' -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         try {
             $exe = & $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null
-            if ($exe -and (Test-Path $exe)) { return $exe.Trim() }
+            if ($exe -and (Test-Path $exe.Trim())) { $candidates += $exe.Trim() }
+        } catch {}
+    }
+    foreach ($glob in @(
+        (Join-Path $env:ProgramFiles 'Python3*\python.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python3*\python.exe')
+    )) {
+        Get-Item $glob -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object {
+            $candidates += $_.FullName
+        }
+    }
+    foreach ($pyPath in ($candidates | Select-Object -Unique)) {
+        try {
+            $ver = & $pyPath -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
+            if ($ver -match '^3\.(1[0-9]|[2-9][0-9])') {
+                return $pyPath
+            }
         } catch {}
     }
     return $null
@@ -133,17 +145,19 @@ if ($MachinePath -and ($MachinePath -split ';' | Where-Object { $_ -ieq $Install
 # 7. Register SYSTEM Scheduled Task (Boot + 1-min + AC power change Event 105 + Wake Event 1)
 Write-Host "==> Registering Windows Scheduled Task '$TaskName'..."
 $TaskXmlPath = Join-Path $env:TEMP 'victus-voltguard-task.xml'
-$TaskXml = & $PythonExe -c "import sys; sys.path.insert(0, r'$InstallDir\backend'); import victus_wmi_win as w; print(w.build_task_xml(r'$PythonwExe', r'$CtlScript'))"
-Set-Content -Path $TaskXmlPath -Value $TaskXml -Encoding UTF8
+& $PythonExe -c "import sys, pathlib; sys.path.insert(0, r'$InstallDir\backend'); import victus_wmi_win as w; pathlib.Path(r'$TaskXmlPath').write_text(w.build_task_xml(r'$PythonwExe', r'$CtlScript'), encoding='utf-8')"
 & schtasks /Create /TN $TaskName /XML "$TaskXmlPath" /F | Out-Null
 Remove-Item -Path $TaskXmlPath -Force -ErrorAction SilentlyContinue
 
-# Keep task disabled until the user flips the switch ON in the app
+# Preserve existing config on upgrade; otherwise initialize disabled until user flips ON
 $ConfPath = Join-Path $DataDir 'victus-charge-guard.conf'
 if (-not (Test-Path $ConfPath)) {
     & $PythonExe -c "import sys; sys.path.insert(0, r'$InstallDir\backend'); import victus_charge_ctl as c; c.write_config(False, 75, 80)"
 }
-& schtasks /Change /TN $TaskName /DISABLE 2>$null | Out-Null
+$IsEnabled = & $PythonExe -c "import sys; sys.path.insert(0, r'$InstallDir\backend'); import victus_charge_ctl as c; print(c.read_config()['ENABLED'])"
+if ($IsEnabled.Trim() -ne '1') {
+    & schtasks /Change /TN $TaskName /DISABLE 2>$null | Out-Null
+}
 
 # 8. Create Desktop & Start Menu shortcuts (with Run-As-Admin flag so toggling is instant)
 function New-AdminShortcut {

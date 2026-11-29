@@ -101,6 +101,7 @@ class VictusPowerApplet:
         self._prefs = tune.read_applet_prefs()
         self._last_ac_online: bool | None = None
         self._diag: dict[str, Any] = {}
+        self._last_menu_key: tuple[Any, ...] | None = None
 
         if XApp is not None:
             self._backend = "xapp"
@@ -207,12 +208,31 @@ class VictusPowerApplet:
             self._indicator.set_icon_full(icon, "Victus VoltGuard")
             self._indicator.set_label(label, "100% • 99.9W")
 
-        if not self._menu.get_visible():
+        st = diag["ctl"]
+        menu_key = (
+            st.get("capacity"),
+            st.get("power_input_display"),
+            st.get("feature_enabled"),
+            st.get("charge_control_ready"),
+            diag.get("power_profile"),
+            tuple(diag.get("available_profiles", [])),
+            diag["display"].get("current_rate"),
+            tuple(diag["display"].get("available_rates", [])),
+            diag.get("hidamari_installed"),
+            diag.get("hidamari_running"),
+            diag["gpu"].get("prime_mode"),
+            diag.get("true_saver_active"),
+            bool(self._prefs.get("auto_battery_saver")),
+            tuple(diag.get("warnings", [])),
+        )
+        if not self._menu.get_visible() and menu_key != self._last_menu_key:
             self._rebuild_menu(diag)
+            self._last_menu_key = menu_key
 
     def _rebuild_menu(self, diag: dict[str, Any]) -> None:
         for child in self._menu.get_children():
             self._menu.remove(child)
+            child.destroy()
 
         st = diag["ctl"]
         cap = st.get("capacity")

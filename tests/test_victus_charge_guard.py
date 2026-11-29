@@ -737,6 +737,59 @@ class TestPowerApplet(unittest.TestCase):
             self.assertGreater(len(app._menu.get_children()), 4)
             app.refresh()
 
+    def test_windows_power_tuner_powercfg_and_display(self) -> None:
+        win_disp = self.base / "win_disp.json"
+        win_disp.write_text(json.dumps({
+            "output": "Primary",
+            "mode": "1920x1080",
+            "current_rate": 144.0,
+            "available_rates": [60.0, 144.0],
+        }))
+        os.environ["VCG_FORCE_PLATFORM"] = "win32"
+        os.environ["VCG_WIN_DISPLAY_JSON"] = str(win_disp)
+        os.environ["VCG_WIN_POWERCFG_MOCK"] = "1"
+        try:
+            tune_win = importlib.reload(self.tune)
+            powercfg_out = (
+                "Existing Power Schemes (* Active)\n"
+                "-----------------------------------\n"
+                "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *\n"
+                "Power Scheme GUID: a1841308-3541-4fab-bc81-f71556f20b4a  (Power saver)\n"
+                "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)\n"
+            )
+            calls: list[list[str]] = []
+
+            def fake_win_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                if cmd == ["powercfg", "/list"]:
+                    return subprocess.CompletedProcess(cmd, 0, powercfg_out, "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            active, avail = tune_win.get_power_profile(runner=fake_win_runner)
+            self.assertEqual(active, "balanced")
+            self.assertEqual(avail, ["power-saver", "balanced", "performance"])
+
+            class FakeWinCtl:
+                @staticmethod
+                def get_status() -> dict:
+                    return {"charge_control_ready": True, "feature_enabled": False}
+
+                @staticmethod
+                def enable_guard() -> str:
+                    return "enabled"
+
+            actions = tune_win.enable_true_battery_saver(FakeWinCtl, runner=fake_win_runner, battery_rate=60)
+            self.assertTrue(any("Power plan set to power-saver" in a for a in actions))
+            self.assertTrue(any("60 Hz" in a for a in actions))
+            self.assertTrue(any("80% Charge Guard enabled" in a for a in actions))
+            self.assertIn(["powercfg", "/setactive", "a1841308-3541-4fab-bc81-f71556f20b4a"], calls)
+            self.assertEqual(json.loads(win_disp.read_text())["current_rate"], 60.0)
+        finally:
+            os.environ.pop("VCG_FORCE_PLATFORM", None)
+            os.environ.pop("VCG_WIN_DISPLAY_JSON", None)
+            os.environ.pop("VCG_WIN_POWERCFG_MOCK", None)
+            importlib.reload(self.tune)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

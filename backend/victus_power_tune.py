@@ -4,13 +4,28 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
+
+WIN_POWER_SCHEMES = {
+    "power-saver": "a1841308-3541-4fab-bc81-f71556f20b4a",
+    "balanced": "381b4222-f694-41f0-9685-ff5bb260df2e",
+    "performance": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+}
+
+
+def is_windows() -> bool:
+    forced = os.environ.get("VCG_FORCE_PLATFORM")
+    if forced:
+        return forced == "win32"
+    return sys.platform == "win32"
 
 APPLET_CONFIG_PATH = Path(
     os.environ.get(
@@ -123,8 +138,95 @@ def parse_xrandr_edp(raw_output: str) -> dict[str, Any]:
     }
 
 
+def _win_display_info(target_hz: int | None = None) -> dict[str, Any]:
+    """Query or switch Windows primary display refresh rate via user32 DEVMODEW."""
+    if sys.platform != "win32":
+        return {"output": None, "mode": None, "current_rate": None, "available_rates": []}
+
+    from ctypes import wintypes
+
+    class DEVMODEW(ctypes.Structure):
+        _fields_ = [
+            ("dmDeviceName", wintypes.WCHAR * 32),
+            ("dmSpecVersion", wintypes.WORD),
+            ("dmDriverVersion", wintypes.WORD),
+            ("dmSize", wintypes.WORD),
+            ("dmDriverExtra", wintypes.WORD),
+            ("dmFields", wintypes.DWORD),
+            ("dmPositionX", ctypes.c_long),
+            ("dmPositionY", ctypes.c_long),
+            ("dmDisplayOrientation", wintypes.DWORD),
+            ("dmDisplayFixedOutput", wintypes.DWORD),
+            ("dmColor", ctypes.c_short),
+            ("dmDuplex", ctypes.c_short),
+            ("dmYResolution", ctypes.c_short),
+            ("dmTTOption", ctypes.c_short),
+            ("dmCollate", ctypes.c_short),
+            ("dmFormName", wintypes.WCHAR * 32),
+            ("dmLogPixels", wintypes.WORD),
+            ("dmBitsPerPel", wintypes.DWORD),
+            ("dmPelsWidth", wintypes.DWORD),
+            ("dmPelsHeight", wintypes.DWORD),
+            ("dmDisplayFlags", wintypes.DWORD),
+            ("dmDisplayFrequency", wintypes.DWORD),
+            ("dmICMMethod", wintypes.DWORD),
+            ("dmICMIntent", wintypes.DWORD),
+            ("dmMediaType", wintypes.DWORD),
+            ("dmDitherType", wintypes.DWORD),
+            ("dmReserved1", wintypes.DWORD),
+            ("dmReserved2", wintypes.DWORD),
+            ("dmPanningWidth", wintypes.DWORD),
+            ("dmPanningHeight", wintypes.DWORD),
+        ]
+
+    ENUM_CURRENT_SETTINGS = -1
+    DM_DISPLAYFREQUENCY = 0x00400000
+    CDS_UPDATEREGISTRY = 0x00000001
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+
+    cur = DEVMODEW()
+    cur.dmSize = ctypes.sizeof(DEVMODEW)
+    if not user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(cur)):
+        return {"output": None, "mode": None, "current_rate": None, "available_rates": []}
+
+    cur_w, cur_h = cur.dmPelsWidth, cur.dmPelsHeight
+    rates: set[float] = set()
+    idx = 0
+    probe = DEVMODEW()
+    probe.dmSize = ctypes.sizeof(DEVMODEW)
+    while user32.EnumDisplaySettingsW(None, idx, ctypes.byref(probe)):
+        if probe.dmPelsWidth == cur_w and probe.dmPelsHeight == cur_h and probe.dmDisplayFrequency > 1:
+            rates.add(float(probe.dmDisplayFrequency))
+        idx += 1
+
+    if target_hz is not None:
+        if not rates:
+            raise RuntimeError("No display modes available.")
+        chosen = min(rates, key=lambda r: abs(r - target_hz))
+        if abs(chosen - target_hz) > 5:
+            raise RuntimeError(f"Refresh rate {target_hz} Hz not available (available: {sorted(rates)}).")
+        cur.dmFields = DM_DISPLAYFREQUENCY
+        cur.dmDisplayFrequency = int(round(chosen))
+        rc = user32.ChangeDisplaySettingsW(ctypes.byref(cur), CDS_UPDATEREGISTRY)
+        if rc != 0:
+            raise RuntimeError(f"ChangeDisplaySettingsW failed with code {rc}")
+        return {"output": "Primary", "mode": f"{cur_w}x{cur_h}", "current_rate": chosen, "available_rates": sorted(rates)}
+
+    return {
+        "output": "Primary",
+        "mode": f"{cur_w}x{cur_h}",
+        "current_rate": float(cur.dmDisplayFrequency),
+        "available_rates": sorted(rates),
+    }
+
+
 def get_display_state(runner: Runner = default_runner) -> dict[str, Any]:
     """Return internal display output, mode, current Hz, and available Hz."""
+    if is_windows():
+        win_disp = os.environ.get("VCG_WIN_DISPLAY_JSON")
+        if win_disp:
+            return json.loads(Path(win_disp).read_text(encoding="utf-8"))
+        return _win_display_info()
     if not shutil.which("xrandr"):
         return {"output": None, "mode": None, "current_rate": None, "available_rates": []}
     res = runner(["xrandr", "--current"])
@@ -134,11 +236,24 @@ def get_display_state(runner: Runner = default_runner) -> dict[str, Any]:
 
 
 def set_display_rate(target_hz: int, runner: Runner = default_runner) -> str:
-    """Switch internal eDP display refresh rate to nearest matching target_hz (e.g. 60 or 144)."""
+    """Switch internal display refresh rate to nearest matching target_hz (e.g. 60 or 144)."""
+    if is_windows():
+        if os.environ.get("VCG_WIN_DISPLAY_JSON"):
+            info = get_display_state(runner=runner)
+            rates = info["available_rates"]
+            chosen = min(rates, key=lambda r: abs(r - target_hz))
+            if abs(chosen - target_hz) > 5:
+                raise RuntimeError(f"Refresh rate {target_hz} Hz not available.")
+            info["current_rate"] = chosen
+            Path(os.environ["VCG_WIN_DISPLAY_JSON"]).write_text(json.dumps(info), encoding="utf-8")
+            return f"Display Primary set to {round(chosen)} Hz"
+        res_info = _win_display_info(target_hz=target_hz)
+        return f"Display {res_info['output']} set to {round(res_info['current_rate'])} Hz"
+
     info = get_display_state(runner=runner)
     out = info["output"]
     mode = info["mode"]
-    rates: list[float] = info["available_rates"]
+    rates = info["available_rates"]
     if not out or not mode or not rates:
         raise RuntimeError("No internal eDP display found via xrandr.")
 
@@ -152,8 +267,41 @@ def set_display_rate(target_hz: int, runner: Runner = default_runner) -> str:
     return f"Display {out} set to {round(chosen)} Hz"
 
 
+def _parse_powercfg_list(raw: str) -> tuple[str | None, dict[str, str]]:
+    """Parse `powercfg /list` into (active_profile, {profile_name: guid})."""
+    active: str | None = None
+    mapping: dict[str, str] = {}
+    for line in raw.splitlines():
+        m = re.search(r"GUID:\s*([0-9a-fA-F-]+)\s*\(([^)]+)\)\s*(\*?)", line)
+        if not m:
+            continue
+        guid, name, star = m.group(1).lower(), m.group(2).strip().lower(), m.group(3)
+        norm: str | None = None
+        if "saver" in name or guid == WIN_POWER_SCHEMES["power-saver"]:
+            norm = "power-saver"
+        elif "balanced" in name or guid == WIN_POWER_SCHEMES["balanced"]:
+            norm = "balanced"
+        elif "high performance" in name or "ultimate" in name or guid == WIN_POWER_SCHEMES["performance"]:
+            norm = "performance"
+        if norm:
+            mapping[norm] = guid
+            if star == "*":
+                active = norm
+    return active, mapping
+
+
 def get_power_profile(runner: Runner = default_runner) -> tuple[str | None, list[str]]:
-    """Return (active_profile, available_profiles) from powerprofilesctl."""
+    """Return (active_profile, available_profiles) from powerprofilesctl or Windows powercfg."""
+    if is_windows():
+        if not shutil.which("powercfg") and not os.environ.get("VCG_WIN_POWERCFG_MOCK"):
+            return None, []
+        lst = runner(["powercfg", "/list"])
+        if lst.returncode != 0:
+            return None, []
+        active, mapping = _parse_powercfg_list(lst.stdout)
+        avail = [p for p in ("power-saver", "balanced", "performance") if p in mapping]
+        return active, avail
+
     if not shutil.which("powerprofilesctl"):
         return None, []
     cur = runner(["powerprofilesctl", "get"])
@@ -170,9 +318,23 @@ def get_power_profile(runner: Runner = default_runner) -> tuple[str | None, list
 
 
 def set_power_profile(profile: str, runner: Runner = default_runner) -> str:
-    """Switch power-profiles-daemon profile (power-saver, balanced, performance)."""
+    """Switch power profile on Linux (powerprofilesctl) or Windows 11 (powercfg)."""
     if profile not in ("power-saver", "balanced", "performance"):
         raise ValueError(f"Invalid power profile: {profile}")
+
+    if is_windows():
+        lst = runner(["powercfg", "/list"])
+        _, mapping = _parse_powercfg_list(lst.stdout if lst.returncode == 0 else "")
+        guid = mapping.get(profile) or WIN_POWER_SCHEMES[profile]
+        res = runner(["powercfg", "/setactive", guid])
+        if res.returncode != 0:
+            # Create standard scheme from built-in alias if hidden on Modern Standby systems
+            runner(["powercfg", "/duplicatescheme", guid])
+            res = runner(["powercfg", "/setactive", guid])
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr.strip() or f"powercfg /setactive failed ({res.returncode})")
+        return f"Power plan set to {profile}"
+
     if not shutil.which("powerprofilesctl"):
         raise RuntimeError("powerprofilesctl is not installed.")
     res = runner(["powerprofilesctl", "set", profile])
@@ -183,6 +345,16 @@ def set_power_profile(profile: str, runner: Runner = default_runner) -> str:
 
 def get_nvidia_gpu_state(runner: Runner = default_runner) -> dict[str, Any]:
     """Read NVIDIA GPU PRIME mode and PCI D-state via sysfs without waking sleeping dGPU."""
+    if is_windows():
+        return {
+            "present": False,
+            "pci_addr": None,
+            "prime_mode": None,
+            "power_state": None,
+            "runtime_status": None,
+            "power_control": None,
+            "gpu_watts": None,
+        }
     prime_mode: str | None = None
     if shutil.which("prime-select"):
         res = runner(["prime-select", "query"])
@@ -230,6 +402,8 @@ def get_nvidia_gpu_state(runner: Runner = default_runner) -> dict[str, Any]:
 
 def is_hidamari_installed(runner: Runner = default_runner) -> bool:
     """Return True if Hidamari (Flatpak or native) is installed."""
+    if is_windows():
+        return False
     if shutil.which("hidamari"):
         return True
     if shutil.which("flatpak"):
@@ -240,6 +414,8 @@ def is_hidamari_installed(runner: Runner = default_runner) -> bool:
 
 def is_hidamari_running(runner: Runner = default_runner) -> bool:
     """Return True if a Hidamari video wallpaper player process is active."""
+    if is_windows():
+        return False
     res = runner(["pgrep", "-f", "hidamari-player|hidamari-server"])
     return res.returncode == 0
 
@@ -295,11 +471,17 @@ def enable_true_battery_saver(
     # Enable Charge Guard if driver is ready and not yet active
     st = ctl_module.get_status()
     if st.get("charge_control_ready") and not st.get("feature_enabled"):
-        toggle = ctl_module.get_installed_toggle()
-        if toggle is not None and shutil.which("pkexec"):
-            res = runner(["pkexec", str(toggle), "enable"])
-            if res.returncode == 0:
-                actions.append("80% Charge Guard enabled")
+        if is_windows():
+            ctl_module.enable_guard()
+            actions.append("80% Charge Guard enabled")
+        else:
+            toggle = ctl_module.get_installed_toggle()
+            if toggle is not None and shutil.which("pkexec"):
+                res = runner(["pkexec", str(toggle), "enable"])
+                if res.returncode == 0:
+                    actions.append("80% Charge Guard enabled")
+                else:
+                    actions.append("Charge Guard toggle skipped (auth cancelled)")
 
     if not actions:
         actions.append("True Battery Saver already active")

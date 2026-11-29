@@ -73,12 +73,23 @@ namespace VictusVoltGuard
 
         private static ManagementObject GetFirstObject(string scopePath, string className)
         {
-            using (var searcher = new ManagementObjectSearcher(scopePath, "SELECT * FROM " + className))
+            try
             {
-                foreach (ManagementObject obj in searcher.Get())
+                using (var searcher = new ManagementObjectSearcher(scopePath, "SELECT * FROM " + className))
                 {
-                    return obj;
+                    foreach (ManagementObject obj in searcher.Get())
+                    {
+                        return obj;
+                    }
                 }
+            }
+            catch (ManagementException)
+            {
+                return null;
+            }
+            catch (COMException)
+            {
+                return null;
             }
             return null;
         }

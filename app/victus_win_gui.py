@@ -25,9 +25,11 @@ elif str(APP_ROOT) not in sys.path:
 
 try:
     import victus_charge_ctl as ctl  # noqa: E402
+    import victus_power_tune as tune  # noqa: E402
     import victus_wmi_win as win_backend  # noqa: E402
 except ImportError:
     from backend import victus_charge_ctl as ctl  # noqa: E402
+    from backend import victus_power_tune as tune  # noqa: E402
     from backend import victus_wmi_win as win_backend  # noqa: E402
 
 BG = "#161a20"
@@ -68,13 +70,14 @@ class VictusWinGuardApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Victus VoltGuard")
-        self.root.geometry("510x560")
+        self.root.geometry("510x625")
         self.root.resizable(False, False)
         self.root.configure(bg=BG)
 
         self._busy = False
         self._thresholds_initialized = False
         self._switch_on = False
+        self._saver_on = False
 
         self._build_ui()
         self.refresh_status()
@@ -162,6 +165,14 @@ class VictusWinGuardApp:
         self.val_power_input = self._add_metric(stats_card, 1, 1, "Power Input", accent=True)
         self.val_behaviour = self._add_metric(stats_card, 0, 2, "Hardware Mode")
         self.val_health = self._add_metric(stats_card, 1, 2, "Voltage & Health")
+        self.val_plan = self._add_metric(stats_card, 0, 3, "Power Plan & Display")
+
+        self.saver_btn = tk.Button(
+            stats_card, text="⚡ True Battery Saver: OFF", bg="#2c3543", fg=FG,
+            font=("Segoe UI", 9, "bold"), relief="flat", padx=8, pady=5,
+            command=self._on_toggle_true_saver,
+        )
+        self.saver_btn.grid(row=3, column=1, sticky="ew", padx=4, pady=4)
 
         # Feedback
         self.feedback_label = tk.Label(
@@ -250,6 +261,17 @@ class VictusWinGuardApp:
         self.val_behaviour.configure(text=st["current_behaviour"] or "Unavailable")
         self.val_health.configure(text=format_health_label(st))
 
+        prof, _ = tune.get_power_profile()
+        disp = tune.get_display_state()
+        rate = disp.get("current_rate")
+        rate_txt = f"{round(rate)} Hz" if rate else "N/A"
+        self.val_plan.configure(text=f"{prof or 'N/A'} • {rate_txt}")
+        self._saver_on = (prof == "power-saver") and (rate is None or rate <= 65)
+        if self._saver_on:
+            self.saver_btn.configure(text="⚡ Battery Saver: ON", bg=ACCENT_BG, fg=ACCENT)
+        else:
+            self.saver_btn.configure(text="⚡ Battery Saver: OFF", bg="#2c3543", fg=FG)
+
         ready = bool(st["charge_control_ready"])
         self._switch_on = bool(st["feature_enabled"]) and ready
         self.toggle_btn.configure(state="normal" if (ready and not self._busy) else "disabled")
@@ -300,6 +322,7 @@ class VictusWinGuardApp:
         self.feedback_label.configure(text=start_msg)
         self.toggle_btn.configure(state="disabled")
         self.apply_btn.configure(state="disabled")
+        self.saver_btn.configure(state="disabled")
         self.install_btn.configure(state="disabled")
         self.uninstall_btn.configure(state="disabled")
 
@@ -322,6 +345,7 @@ class VictusWinGuardApp:
         self._busy = False
         self._thresholds_initialized = False
         self.apply_btn.configure(state="normal")
+        self.saver_btn.configure(state="normal")
         self.install_btn.configure(state="normal")
         self.uninstall_btn.configure(state="normal")
         self.feedback_label.configure(text=msg if rc == 0 else f"Error: {msg}")
@@ -334,6 +358,15 @@ class VictusWinGuardApp:
         self._run_ctl_async(
             [action],
             "Turning Charge Guard OFF..." if action == "disable" else "Turning Charge Guard ON...",
+        )
+
+    def _on_toggle_true_saver(self) -> None:
+        if self._busy:
+            return
+        state = "off" if self._saver_on else "on"
+        self._run_ctl_async(
+            ["true-saver", state],
+            "Enabling True Battery Saver (Power Saver + 60Hz)..." if state == "on" else "Restoring Balanced + 144Hz...",
         )
 
     def _on_apply_thresholds(self) -> None:
