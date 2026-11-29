@@ -163,3 +163,128 @@ class VictusWinGuardApp:
         self.val_behaviour = self._add_metric(stats_card, 0, 2, "Hardware Mode")
         self.val_health = self._add_metric(stats_card, 1, 2, "Voltage & Health")
 
+        # Feedback
+        self.feedback_label = tk.Label(
+            outer, text="", bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="w", wraplength=460
+        )
+        self.feedback_label.pack(fill="x", pady=(0, 8))
+
+        # Thresholds & Maintenance Card
+        maint = tk.Frame(
+            outer, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10
+        )
+        maint.pack(fill="both", expand=True)
+
+        t_row = tk.Frame(maint, bg=CARD)
+        t_row.pack(fill="x", pady=(0, 8))
+        tk.Label(t_row, text="Resume %:", bg=CARD, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+        self.start_var = tk.IntVar(value=75)
+        self.spin_start = ttk.Spinbox(t_row, from_=20, to=99, textvariable=self.start_var, width=5)
+        self.spin_start.pack(side="left", padx=(4, 12))
+
+        tk.Label(t_row, text="Stop %:", bg=CARD, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+        self.stop_var = tk.IntVar(value=80)
+        self.spin_stop = ttk.Spinbox(t_row, from_=21, to=100, textvariable=self.stop_var, width=5)
+        self.spin_stop.pack(side="left", padx=(4, 12))
+
+        self.apply_btn = tk.Button(
+            t_row, text="Apply Limits", bg="#2c3543", fg=FG, relief="flat", padx=10, pady=3,
+            command=self._on_apply_thresholds,
+        )
+        self.apply_btn.pack(side="right")
+
+        btn_row = tk.Frame(maint, bg=CARD)
+        btn_row.pack(fill="x")
+        self.install_btn = tk.Button(
+            btn_row, text="Install / Repair Background Task", bg="#2c3543", fg=FG,
+            relief="flat", padx=8, pady=5, command=self._on_install_service,
+        )
+        self.install_btn.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.uninstall_btn = tk.Button(
+            btn_row, text="Uninstall Background Task", bg="#3d2428", fg="#fca5a5",
+            relief="flat", padx=8, pady=5, command=self._on_uninstall_service,
+        )
+        self.uninstall_btn.pack(side="right", fill="x", expand=True, padx=(4, 0))
+
+    def _add_metric(
+        self, parent: tk.Frame, col: int, row: int, label: str, accent: bool = False
+    ) -> tk.Label:
+        cell = tk.Frame(parent, bg=CARD)
+        cell.grid(row=row, column=col, sticky="ew", padx=4, pady=4)
+        tk.Label(cell, text=label, bg=CARD, fg=MUTED, font=("Segoe UI", 8), anchor="w").pack(fill="x")
+        val = tk.Label(
+            cell, text="—", bg=CARD, fg=ACCENT if accent else FG,
+            font=("Segoe UI", 10, "bold"), anchor="w",
+        )
+        val.pack(fill="x")
+        return val
+
+    def _on_tick(self) -> None:
+        if not self._busy:
+            self.refresh_status()
+        self.root.after(2000, self._on_tick)
+
+    def refresh_status(self) -> None:
+        try:
+            st = ctl.get_status()
+        except Exception as exc:
+            self.feedback_label.configure(text=f"Status error: {exc}")
+            return
+
+        self.hw_label.configure(
+            text=f"{st['product_name']}  •  Board {st['board_name']}  •  BIOS {st['bios_version']}"
+        )
+        self.toggle_title.configure(text=f"{st['stop_threshold']}% Charge Limit (Direct AC Power)")
+
+        if not self._thresholds_initialized:
+            self.start_var.set(st["start_threshold"])
+            self.stop_var.set(st["stop_threshold"])
+            self._thresholds_initialized = True
+
+        self.val_capacity.configure(
+            text=f"{st['capacity']}%" if st["capacity"] is not None else "Unknown"
+        )
+        self.val_bat_status.configure(text=st["battery_status"])
+        self.val_ac.configure(text=format_ac_label(st))
+        self.val_power_input.configure(text=st.get("power_input_display") or "Unavailable")
+        self.val_behaviour.configure(text=st["current_behaviour"] or "Unavailable")
+        self.val_health.configure(text=format_health_label(st))
+
+        ready = bool(st["charge_control_ready"])
+        self._switch_on = bool(st["feature_enabled"]) and ready
+        self.toggle_btn.configure(state="normal" if (ready and not self._busy) else "disabled")
+        if self._switch_on:
+            self.toggle_btn.configure(text="ON", bg=ACCENT_BG, fg=ACCENT)
+        else:
+            self.toggle_btn.configure(text="OFF", bg=OFF_BG, fg=FG)
+
+        if not ready:
+            self.banner_frame.pack(fill="x", pady=(0, 10))
+            err = st.get("wmi_error") or "Run as Administrator on an HP Victus Windows 11 laptop."
+            self.banner_msg.configure(text=f"HP WMI 0x2B not ready: {err}")
+            self.pill_label.configure(text="SETUP / ADMIN", bg=WARN_BG, fg=WARN_FG)
+        elif not st["system_installed"]:
+            self.banner_frame.pack(fill="x", pady=(0, 10))
+            self.banner_msg.configure(
+                text="Background Windows Scheduled Task is not installed yet (click below to enable auto-limit on boot/AC/wake)."
+            )
+            self.pill_label.configure(
+                text="ON • MANUAL" if self._switch_on else "OFF • SETUP",
+                bg=ACCENT_BG if self._switch_on else WARN_BG,
+                fg=ACCENT if self._switch_on else WARN_FG,
+            )
+        else:
+            self.banner_frame.pack_forget()
+            if self._switch_on:
+                if st["ac_online"] and st["current_behaviour"] == "inhibit-charge":
+                    self.pill_label.configure(text="ON • DIRECT AC", bg=ACCENT_BG, fg=ACCENT)
+                    self.toggle_desc.configure(
+                        text=f"Charging stopped at {st['stop_threshold']}%. Running directly from AC power."
+                    )
+                elif st["ac_online"]:
+                    self.pill_label.configure(text=f"ON • LIMIT {st['stop_threshold']}%", bg=ACCENT_BG, fg=ACCENT)
+                    self.toggle_desc.configure(
+                        text=f"Charging up to {st['stop_threshold']}% (resumes below {st['start_threshold']}%)."
+                    )
+                else:
+                    self.pill_label.configure(text="ON • BATTERY", bg=ACCENT_BG, fg=ACCENT)
