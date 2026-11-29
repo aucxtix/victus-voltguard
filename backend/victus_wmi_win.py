@@ -248,3 +248,108 @@ def is_task_installed() -> bool:
         capture_output=True,
         **_no_window_kwargs(),
     )
+    return res.returncode == 0
+
+
+def is_task_enabled() -> bool:
+    """Return True if the VictusVoltGuard Scheduled Task is enabled/ready."""
+    if os.environ.get("VCG_SKIP_SYSTEMCTL") == "1":
+        return os.environ.get("VCG_WIN_TASK_ENABLED", "1") == "1"
+    if not shutil.which("schtasks"):
+        return False
+    res = subprocess.run(
+        ["schtasks", "/Query", "/TN", TASK_NAME, "/FO", "CSV", "/NH"],
+        text=True,
+        capture_output=True,
+        **_no_window_kwargs(),
+    )
+    if res.returncode != 0:
+        return False
+    return "disabled" not in res.stdout.lower()
+
+
+def set_task_enabled(enabled: bool) -> None:
+    """Enable or disable the Windows Scheduled Task without failing if absent."""
+    if os.environ.get("VCG_SKIP_SYSTEMCTL") == "1":
+        return
+    flag = "/ENABLE" if enabled else "/DISABLE"
+    subprocess.run(
+        ["schtasks", "/Change", "/TN", TASK_NAME, flag],
+        check=False,
+        text=True,
+        capture_output=True,
+        **_no_window_kwargs(),
+    )
+
+
+def build_task_xml(pythonw_path: str, ctl_script_path: str) -> str:
+    """Build Windows 11 Task Scheduler XML with boot, 1-min timer, AC change & resume triggers."""
+    def esc(val: str) -> str:
+        return (
+            val.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+        )
+
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Victus VoltGuard 80% battery charge limit controller (HP WMI 0x2B)</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+    </BootTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+    <EventTrigger>
+      <Enabled>true</Enabled>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=105]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+    </EventTrigger>
+    <EventTrigger>
+      <Enabled>true</Enabled>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+    </EventTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <ExecutionTimeLimit>PT1M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{esc(pythonw_path)}</Command>
+      <Arguments>"{esc(ctl_script_path)}" apply</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def run_elevated_ctl(args: list[str], ctl_script: Path, timeout_ms: int = 30000) -> int:
+    """Trigger UAC elevation via ShellExecuteExW('runas') and wait for real exit code."""
+    if sys.platform != "win32":
+        raise RuntimeError("UAC elevation is only supported on Windows.")
+
+    from ctypes import wintypes
