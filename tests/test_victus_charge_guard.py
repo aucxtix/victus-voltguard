@@ -360,6 +360,11 @@ class TestGtkGui(unittest.TestCase):
             win.spin_stop.set_value(80)
             win._on_apply_thresholds(win.apply_thresh_btn)
             self.assertIn("Invalid limits", win.feedback_label.get_text())
+
+            # Linux Power Profile & Display telemetry + True Battery Saver button present
+            self.assertIn("•", win.val_plan.get_text())
+            self.assertTrue(win.saver_btn.get_sensitive())
+            self.assertIn("Battery Saver:", win.saver_btn.get_label())
         finally:
             win.destroy()
 
@@ -694,6 +699,22 @@ class TestPowerApplet(unittest.TestCase):
         restored = self.tune.restore_ac_profile("balanced", 144, runner=restore_runner)
         self.assertTrue(any("balanced" in a for a in restored))
         self.assertTrue(any("144 Hz" in a for a in restored))
+
+        # Wayland / xrandr failure should NOT block power-saver from applying
+        def wayland_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd == ["powerprofilesctl", "get"]:
+                return subprocess.CompletedProcess(cmd, 0, "performance\n", "")
+            if cmd == ["powerprofilesctl", "list"]:
+                return subprocess.CompletedProcess(cmd, 0, "* performance:\n  balanced:\n  power-saver:\n", "")
+            if cmd == ["xrandr", "--current"]:
+                return subprocess.CompletedProcess(cmd, 0, self.XRANDR_SAMPLE, "")
+            if cmd[0] == "xrandr" and "--rate" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "xrandr: Configure crtc 0 failed")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        wl_actions = self.tune.enable_true_battery_saver(FakeCtl, runner=wayland_runner, battery_rate=60)
+        self.assertTrue(any("power-saver" in a for a in wl_actions))
+        self.assertTrue(any("Display Hz unchanged" in a for a in wl_actions))
 
     def test_prefs_roundtrip_and_badge_formatting(self) -> None:
         self.tune.write_applet_prefs({"auto_battery_saver": True, "ac_profile": "balanced", "ac_rate": 144, "battery_rate": 60})

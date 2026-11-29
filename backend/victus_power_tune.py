@@ -463,7 +463,10 @@ def enable_true_battery_saver(
     disp = get_display_state(runner=runner)
     if disp["output"] and disp["current_rate"] and abs(disp["current_rate"] - battery_rate) > 5:
         if any(abs(r - battery_rate) <= 5 for r in disp["available_rates"]):
-            actions.append(set_display_rate(battery_rate, runner=runner))
+            try:
+                actions.append(set_display_rate(battery_rate, runner=runner))
+            except RuntimeError as exc:
+                actions.append(f"Display Hz unchanged ({exc})")
 
     if is_hidamari_running(runner=runner):
         actions.append(set_hidamari_running(False, runner=runner))
@@ -471,7 +474,7 @@ def enable_true_battery_saver(
     # Enable Charge Guard if driver is ready and not yet active
     st = ctl_module.get_status()
     if st.get("charge_control_ready") and not st.get("feature_enabled"):
-        if is_windows():
+        if is_windows() or (hasattr(os, "geteuid") and os.geteuid() == 0):
             ctl_module.enable_guard()
             actions.append("80% Charge Guard enabled")
         else:
@@ -502,7 +505,10 @@ def restore_ac_profile(
     disp = get_display_state(runner=runner)
     if disp["output"] and disp["current_rate"] and abs(disp["current_rate"] - ac_rate) > 5:
         if any(abs(r - ac_rate) <= 5 for r in disp["available_rates"]):
-            actions.append(set_display_rate(ac_rate, runner=runner))
+            try:
+                actions.append(set_display_rate(ac_rate, runner=runner))
+            except RuntimeError as exc:
+                actions.append(f"Display Hz unchanged ({exc})")
 
     if not actions:
         actions.append("AC profile already active")

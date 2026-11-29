@@ -21,8 +21,10 @@ if str(APP_ROOT) not in sys.path:
 
 try:
     import victus_charge_ctl as ctl  # noqa: E402
+    import victus_power_tune as tune  # noqa: E402
 except ImportError:
     from backend import victus_charge_ctl as ctl  # noqa: E402
+    from backend import victus_power_tune as tune  # noqa: E402
 
 _USE_WIN_GUI = sys.platform == "win32" or "--win-gui" in sys.argv
 if not _USE_WIN_GUI:
@@ -101,6 +103,20 @@ window.vcg-window {
     background-color: #101419;
     color: #cbd5e1;
 }
+button.vcg-saver-on {
+    background-image: none;
+    background-color: #143d2b;
+    color: #5eeaa4;
+    border: 1px solid #236e4c;
+    font-weight: 700;
+}
+button.vcg-saver-off {
+    background-image: none;
+    background-color: #272d38;
+    color: #eef2f7;
+    border: 1px solid #3c4657;
+    font-weight: 700;
+}
 """
 
 
@@ -112,7 +128,7 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
 
     def __init__(self) -> None:
         super().__init__(title="Victus Charge Guard")
-        self.set_default_size(500, 520)
+        self.set_default_size(510, 585)
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.get_style_context().add_class("vcg-window")
@@ -121,6 +137,7 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
         self._busy = False
         self._busy_lock_switch = False
         self._thresholds_initialized = False
+        self._saver_on = False
 
         self._apply_css()
         self._build_ui()
@@ -206,6 +223,13 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
         self.val_power_input = self._add_metric(stats_card, 1, 1, "Power Input", accent=True)
         self.val_behaviour = self._add_metric(stats_card, 0, 2, "Hardware Mode")
         self.val_health = self._add_metric(stats_card, 1, 2, "Voltage & Health")
+        self.val_plan = self._add_metric(stats_card, 0, 3, "Power Profile & Display")
+
+        self.saver_btn = Gtk.Button(label="⚡ Battery Saver: OFF")
+        self.saver_btn.set_valign(Gtk.Align.CENTER)
+        self.saver_btn.get_style_context().add_class("vcg-saver-off")
+        self.saver_btn.connect("clicked", self._on_toggle_true_saver)
+        stats_card.attach(self.saver_btn, 1, 3, 1, 1)
         outer.pack_start(stats_card, False, False, 0)
 
         # Feedback line
@@ -237,8 +261,11 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
         self.reinstall_btn.connect("clicked", self._on_install_driver)
         self.uninstall_btn = Gtk.Button(label="Uninstall Driver")
         self.uninstall_btn.connect("clicked", self._on_uninstall_driver)
+        self.applet_btn = Gtk.Button(label="Launch Tray Applet")
+        self.applet_btn.connect("clicked", self._on_launch_applet)
         btn_row.pack_start(self.reinstall_btn, True, True, 0)
         btn_row.pack_start(self.uninstall_btn, True, True, 0)
+        btn_row.pack_start(self.applet_btn, True, True, 0)
         exp_box.pack_start(btn_row, False, False, 0)
 
         scroll = Gtk.ScrolledWindow()
@@ -286,6 +313,7 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
         self.reinstall_btn.set_sensitive(not busy)
         self.uninstall_btn.set_sensitive(not busy)
         self.apply_thresh_btn.set_sensitive(not busy)
+        self.saver_btn.set_sensitive(not busy)
         if self._busy_lock_switch:
             self.guard_switch.set_sensitive(False)
 
@@ -337,6 +365,22 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
         beh = st["current_behaviour"] or "Not active (stock driver)"
         self.val_behaviour.set_text(beh)
         self.val_health.set_text(self.format_health_label(st))
+
+        prof, _ = tune.get_power_profile()
+        disp = tune.get_display_state()
+        rate = disp.get("current_rate")
+        rate_txt = f"{round(rate)} Hz" if rate else "N/A"
+        self.val_plan.set_text(f"{prof or 'N/A'} • {rate_txt}")
+        self._saver_on = (prof == "power-saver") and (rate is None or rate <= 65) and not tune.is_hidamari_running()
+        s_ctx = self.saver_btn.get_style_context()
+        if self._saver_on:
+            self.saver_btn.set_label("⚡ Battery Saver: ON")
+            s_ctx.remove_class("vcg-saver-off")
+            s_ctx.add_class("vcg-saver-on")
+        else:
+            self.saver_btn.set_label("⚡ Battery Saver: OFF")
+            s_ctx.remove_class("vcg-saver-on")
+            s_ctx.add_class("vcg-saver-off")
 
         can_toggle = bool(st["charge_control_ready"])
         self._updating_ui = True
@@ -504,6 +548,49 @@ class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
             "Uninstalling driver and restoring stock hp-wmi...",
             expand_log=True,
         )
+
+    def _on_toggle_true_saver(self, _button: Gtk.Button) -> None:
+        if self._busy:
+            return
+        turning_on = not self._saver_on
+        self._set_busy(True, lock_switch=False)
+        self.feedback_label.set_text(
+            "Enabling True Battery Saver (Power Saver + 60 Hz)..."
+            if turning_on
+            else "Restoring Balanced + 144 Hz..."
+        )
+
+        def worker() -> None:
+            rc = 0
+            try:
+                prefs = tune.read_applet_prefs()
+                if turning_on:
+                    msgs = tune.enable_true_battery_saver(
+                        ctl, battery_rate=int(prefs.get("battery_rate", 60))
+                    )
+                else:
+                    msgs = tune.restore_ac_profile(
+                        profile=str(prefs.get("ac_profile", "balanced")),
+                        ac_rate=int(prefs.get("ac_rate", 144)),
+                    )
+                summary = "; ".join(msgs)
+            except Exception as exc:
+                rc = 1
+                summary = str(exc)
+            GLib.idle_add(self._on_cmd_finished, rc, summary)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_launch_applet(self, _button: Gtk.Button) -> None:
+        applet_script = APP_DIR / "victus_power_applet.py"
+        if applet_script.is_file():
+            subprocess.Popen(
+                [sys.executable, str(applet_script)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.feedback_label.set_text("Tray applet launched in panel.")
 
 
 def main() -> int:
