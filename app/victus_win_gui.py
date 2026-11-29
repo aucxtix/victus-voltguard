@@ -288,3 +288,98 @@ class VictusWinGuardApp:
                     )
                 else:
                     self.pill_label.configure(text="ON • BATTERY", bg=ACCENT_BG, fg=ACCENT)
+                    self.toggle_desc.configure(
+                        text=f"On battery power. Will cap charging at {st['stop_threshold']}% when plugged in."
+                    )
+            else:
+                self.pill_label.configure(text="OFF • NORMAL 100%", bg=OFF_BG, fg=MUTED)
+                self.toggle_desc.configure(text="Disabled. Laptop charges normally up to 100%.")
+
+    def _run_ctl_async(self, args: list[str], start_msg: str) -> None:
+        self._busy = True
+        self.feedback_label.configure(text=start_msg)
+        self.toggle_btn.configure(state="disabled")
+        self.apply_btn.configure(state="disabled")
+        self.install_btn.configure(state="disabled")
+        self.uninstall_btn.configure(state="disabled")
+
+        def worker() -> None:
+            try:
+                if win_backend.is_admin() or sys.platform != "win32":
+                    rc = ctl.main(args)
+                    msg = "Completed." if rc == 0 else f"Action failed (code {rc})."
+                else:
+                    rc = win_backend.run_elevated_ctl(args, Path(ctl.__file__).resolve())
+                    msg = "Completed with Administrator privileges." if rc == 0 else f"Failed (code {rc})."
+            except Exception as exc:
+                rc = 1
+                msg = str(exc)
+            self.root.after(0, lambda: self._on_action_done(rc, msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_action_done(self, rc: int, msg: str) -> None:
+        self._busy = False
+        self._thresholds_initialized = False
+        self.apply_btn.configure(state="normal")
+        self.install_btn.configure(state="normal")
+        self.uninstall_btn.configure(state="normal")
+        self.feedback_label.configure(text=msg if rc == 0 else f"Error: {msg}")
+        self.refresh_status()
+
+    def _on_toggle_clicked(self) -> None:
+        if self._busy:
+            return
+        action = "disable" if self._switch_on else "enable"
+        self._run_ctl_async(
+            [action],
+            "Turning Charge Guard OFF..." if action == "disable" else "Turning Charge Guard ON...",
+        )
+
+    def _on_apply_thresholds(self) -> None:
+        start_val = int(self.start_var.get())
+        stop_val = int(self.stop_var.get())
+        if not (20 <= start_val < stop_val <= 100):
+            self.feedback_label.configure(
+                text="Invalid limits: Resume % must be >= 20 and strictly less than Stop % (<= 100)."
+            )
+            return
+        self._run_ctl_async(
+            ["set-thresholds", str(start_val), str(stop_val)],
+            f"Updating limits to {start_val}%..{stop_val}%...",
+        )
+
+    def _on_install_service(self) -> None:
+        self._run_ctl_async(
+            ["install-service", "--source", str(APP_ROOT)],
+            "Installing Windows Scheduled Task & WMI bridge...",
+        )
+
+    def _on_uninstall_service(self) -> None:
+        self._run_ctl_async(
+            ["uninstall-service"],
+            "Uninstalling Windows Scheduled Task & restoring normal charging...",
+        )
+
+
+def main() -> int:
+    if "--check" in sys.argv:
+        st = ctl.get_status()
+        print(
+            f"Win GUI check OK: platform={st.get('platform')} board={st['board_name']} "
+            f"ready={st['charge_control_ready']} power_input={st['power_input_display']!r}"
+        )
+        return 0
+
+    if tk is None:
+        print("Error: tkinter is required for the Windows desktop UI.", file=sys.stderr)
+        return 1
+
+    root = tk.Tk()
+    VictusWinGuardApp(root)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
