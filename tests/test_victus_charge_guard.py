@@ -418,5 +418,93 @@ class TestStaticAssets(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=f"{script}: {res.stderr}")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+class TestWindowsSupport(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.status_file = self.base / "win_status.json"
+        self.mode_file = self.base / "win_mode.txt"
+        self.cfg = self.base / "win.conf"
+
+        self._write_hw(capacity=82, ac_online=True, mode="auto", bat_status="Charging")
+
+        os.environ["VCG_FORCE_PLATFORM"] = "win32"
+        os.environ["VCG_WIN_STATUS_FILE"] = str(self.status_file)
+        os.environ["VCG_WIN_MODE_FILE"] = str(self.mode_file)
+        os.environ["VCG_CONFIG_PATH"] = str(self.cfg)
+        os.environ["VCG_SKIP_ROOT_CHECK"] = "1"
+        os.environ["VCG_SKIP_SYSTEMCTL"] = "1"
+
+        import victus_wmi_win as win_mod
+        import victus_charge_ctl as ctl
+        self.win = importlib.reload(win_mod)
+        self.ctl = importlib.reload(ctl)
+
+    def tearDown(self) -> None:
+        for key in (
+            "VCG_FORCE_PLATFORM",
+            "VCG_WIN_STATUS_FILE",
+            "VCG_WIN_MODE_FILE",
+            "VCG_CONFIG_PATH",
+            "VCG_SKIP_ROOT_CHECK",
+            "VCG_SKIP_SYSTEMCTL",
+        ):
+            os.environ.pop(key, None)
+        import victus_charge_ctl as ctl
+        importlib.reload(ctl)
+        self.tmp.cleanup()
+
+    def _write_hw(
+        self,
+        capacity: int = 80,
+        ac_online: bool = True,
+        mode: str = "auto",
+        bat_status: str = "Not charging",
+        wmi_ready: bool = True,
+    ) -> None:
+        payload = {
+            "board_vendor": "HP",
+            "board_name": "8DCD",
+            "product_name": "Victus by HP Gaming Laptop 15-fa2xxx",
+            "bios_version": "F.07",
+            "wmi_ready": wmi_ready,
+            "wmi_error": None if wmi_ready else "hpqBIntM WMI interface not found",
+            "current_behaviour": mode if wmi_ready else None,
+            "capacity": capacity,
+            "ac_online": ac_online,
+            "battery_status": bat_status,
+            "power_now_w": 0.0,
+            "battery_voltage_v": 12.6,
+            "battery_health_pct": 86.9,
+            "cycle_count": 199,
+        }
+        self.status_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_windows_status_enable_disable_and_hysteresis(self) -> None:
+        st = self.ctl.get_status()
+        self.assertEqual(st["platform"], "windows")
+        self.assertTrue(st["charge_control_ready"])
+        self.assertEqual(st["power_input_display"], "Direct AC (0.0 W to Battery)")
+
+        # Enable at 82% on AC -> immediately sets inhibit-charge
+        msg = self.ctl.enable_guard()
+        self.assertIn("inhibit-charge", msg)
+        self.assertEqual(self.mode_file.read_text().strip(), "inhibit-charge")
+
+        # Update reported mode to inhibit-charge; at 77% it stays inhibited
+        self._write_hw(capacity=77, ac_online=True, mode="inhibit-charge")
+        res = self.ctl.apply_policy()
+        self.assertIn("kept inhibit-charge", res)
+
+        # Drop to 75% -> switches back to auto
+        self._write_hw(capacity=75, ac_online=True, mode="inhibit-charge")
+        res = self.ctl.apply_policy()
+        self.assertIn("set auto", res)
+        self.assertEqual(self.mode_file.read_text().strip(), "auto")
+
+        # Unplugged at 90% -> sets auto
+        self._write_hw(capacity=90, ac_online=False, mode="inhibit-charge", bat_status="Discharging")
+        res = self.ctl.apply_policy()
+        self.assertIn("set auto", res)
+        self.assertEqual(self.mode_file.read_text().strip(), "auto")
+
