@@ -263,3 +263,125 @@ namespace VictusVoltGuard
                         if (c < 32)
                             sb.AppendFormat("\\u{0:X4}", (int)c);
                         else
+                            sb.Append(c);
+                        break;
+                }
+            }
+            sb.Append("\"");
+            return sb.ToString();
+        }
+
+        private static int PrintStatusJson()
+        {
+            NativeMethods.SYSTEM_POWER_STATUS sps;
+            bool hasSps = NativeMethods.GetSystemPowerStatus(out sps);
+
+            string boardVendor = null;
+            string boardName = null;
+            string productName = null;
+            string biosVersion = null;
+
+            using (ManagementObject bb = GetFirstObject(CimScope, "Win32_BaseBoard"))
+            {
+                boardVendor = GetStringProp(bb, "Manufacturer");
+                boardName = GetStringProp(bb, "Product");
+            }
+            using (ManagementObject cs = GetFirstObject(CimScope, "Win32_ComputerSystem"))
+            {
+                productName = GetStringProp(cs, "Model");
+            }
+            using (ManagementObject bios = GetFirstObject(CimScope, "Win32_BIOS"))
+            {
+                biosVersion = GetStringProp(bios, "SMBIOSBIOSVersion");
+            }
+
+            int? capacity = null;
+            bool? acOnline = null;
+            if (hasSps)
+            {
+                if (sps.BatteryLifePercent <= 100)
+                    capacity = sps.BatteryLifePercent;
+                if (sps.ACLineStatus == 0) acOnline = false;
+                else if (sps.ACLineStatus == 1) acOnline = true;
+            }
+
+            string batStatus = "Unknown";
+            double? powerNowW = null;
+            double? voltageV = null;
+            using (ManagementObject bs = GetFirstObject(WmiScope, "BatteryStatus"))
+            {
+                if (bs != null)
+                {
+                    bool charging = GetBoolProp(bs, "Charging") == true;
+                    bool discharging = GetBoolProp(bs, "Discharging") == true;
+                    bool powerOnline = GetBoolProp(bs, "PowerOnline") == true;
+                    if (charging) batStatus = "Charging";
+                    else if (discharging) batStatus = "Discharging";
+                    else if (powerOnline) batStatus = "Not charging";
+
+                    long? mv = GetIntProp(bs, "Voltage");
+                    if (mv.HasValue && mv.Value > 0)
+                        voltageV = Math.Round(mv.Value / 1000.0, 2);
+
+                    long? cRate = GetIntProp(bs, "ChargeRate");
+                    long? dRate = GetIntProp(bs, "DischargeRate");
+                    long activeMw = 0;
+                    if (cRate.HasValue && cRate.Value != int.MinValue)
+                        activeMw = Math.Max(activeMw, Math.Abs(cRate.Value));
+                    if (dRate.HasValue && dRate.Value != int.MinValue)
+                        activeMw = Math.Max(activeMw, Math.Abs(dRate.Value));
+                    if (cRate.HasValue || dRate.HasValue)
+                        powerNowW = Math.Round(activeMw / 1000.0, 2);
+                }
+            }
+
+            double? healthPct = null;
+            using (ManagementObject fullObj = GetFirstObject(WmiScope, "BatteryFullChargedCapacity"))
+            using (ManagementObject staticObj = GetFirstObject(WmiScope, "BatteryStaticData"))
+            {
+                long? fullCap = GetIntProp(fullObj, "FullChargedCapacity");
+                long? designCap = GetIntProp(staticObj, "DesignedCapacity");
+                if (fullCap.HasValue && designCap.HasValue && designCap.Value > 0 && fullCap.Value > 0)
+                {
+                    healthPct = Math.Round(Math.Min(100.0, (double)fullCap.Value / designCap.Value * 100.0), 1);
+                }
+            }
+
+            long? cycleCount = null;
+            using (ManagementObject cycObj = GetFirstObject(WmiScope, "BatteryCycleCount"))
+            {
+                long? cyc = GetIntProp(cycObj, "CycleCount");
+                if (cyc.HasValue && cyc.Value >= 0) cycleCount = cyc.Value;
+            }
+
+            string currentBehaviour;
+            string wmiError;
+            bool wmiReady = TryReadChargeMode(out currentBehaviour, out wmiError);
+            if (!wmiReady)
+            {
+                currentBehaviour = null;
+            }
+
+            var inv = CultureInfo.InvariantCulture;
+            var sb = new StringBuilder();
+            sb.Append("{");
+            sb.Append("\"board_vendor\":").Append(JsonString(boardVendor ?? "Unknown")).Append(",");
+            sb.Append("\"board_name\":").Append(JsonString(boardName ?? "Unknown")).Append(",");
+            sb.Append("\"product_name\":").Append(JsonString(productName ?? "Unknown")).Append(",");
+            sb.Append("\"bios_version\":").Append(JsonString(biosVersion ?? "Unknown")).Append(",");
+            sb.Append("\"wmi_ready\":").Append(wmiReady ? "true" : "false").Append(",");
+            sb.Append("\"wmi_error\":").Append(JsonString(wmiError)).Append(",");
+            sb.Append("\"current_behaviour\":").Append(JsonString(currentBehaviour)).Append(",");
+            sb.Append("\"capacity\":").Append(capacity.HasValue ? capacity.Value.ToString(inv) : "null").Append(",");
+            sb.Append("\"ac_online\":").Append(acOnline.HasValue ? (acOnline.Value ? "true" : "false") : "null").Append(",");
+            sb.Append("\"battery_status\":").Append(JsonString(batStatus)).Append(",");
+            sb.Append("\"power_now_w\":").Append(powerNowW.HasValue ? powerNowW.Value.ToString(inv) : "null").Append(",");
+            sb.Append("\"battery_voltage_v\":").Append(voltageV.HasValue ? voltageV.Value.ToString(inv) : "null").Append(",");
+            sb.Append("\"battery_health_pct\":").Append(healthPct.HasValue ? healthPct.Value.ToString(inv) : "null").Append(",");
+            sb.Append("\"cycle_count\":").Append(cycleCount.HasValue ? cycleCount.Value.ToString(inv) : "null");
+            sb.Append("}");
+            Console.WriteLine(sb.ToString());
+            return 0;
+        }
+    }
+}
