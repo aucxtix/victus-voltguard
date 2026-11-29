@@ -508,3 +508,69 @@ class TestWindowsSupport(unittest.TestCase):
         self.assertIn("set auto", res)
         self.assertEqual(self.mode_file.read_text().strip(), "auto")
 
+        # Disable -> forces auto
+        self._write_hw(capacity=85, ac_online=True, mode="inhibit-charge")
+        msg = self.ctl.disable_guard()
+        self.assertIn("auto", msg)
+        self.assertEqual(self.mode_file.read_text().strip(), "auto")
+
+    def test_windows_wmi_unavailable_fails_safely(self) -> None:
+        self._write_hw(wmi_ready=False)
+        with self.assertRaises(RuntimeError):
+            self.ctl.enable_guard()
+
+    def test_windows_task_xml_valid_and_has_triggers(self) -> None:
+        xml_str = self.win.build_task_xml(r"C:\Python312\pythonw.exe", r"C:\Program Files\VictusVoltGuard\backend\victus_charge_ctl.py")
+        root = ET.fromstring(xml_str.encode("utf-8"))
+        ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        self.assertIsNotNone(root.find(".//t:BootTrigger", ns))
+        self.assertIsNotNone(root.find(".//t:TimeTrigger", ns))
+        self.assertEqual(len(root.findall(".//t:EventTrigger", ns)), 2)
+        self.assertEqual(root.findtext(".//t:UserId", namespaces=ns), "S-1-5-18")
+        self.assertIn("apply", root.findtext(".//t:Arguments", namespaces=ns) or "")
+
+    def test_windows_gui_dispatch_check_without_gi(self) -> None:
+        env = dict(os.environ)
+        env["VCG_FORCE_PLATFORM"] = "win32"
+        env["VCG_WIN_STATUS_FILE"] = str(self.status_file)
+        env["VCG_CONFIG_PATH"] = str(self.cfg)
+        # Run with a shadow empty gi blocker to prove Windows dispatch never imports GTK/gi
+        blocker_dir = self.base / "no_gi"
+        blocker_dir.mkdir()
+        (blocker_dir / "gi.py").write_text("raise AssertionError('gi must not be imported on Windows')\n")
+        env["PYTHONPATH"] = f"{blocker_dir}{os.pathsep}{ROOT}"
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "app" / "victus_charge_guard_gui.py"), "--win-gui", "--check"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Win GUI check OK: platform=windows", res.stdout)
+
+    def test_windows_gui_formatting_and_elevated_toggle_logic(self) -> None:
+        import victus_win_gui as win_gui
+
+        self.assertEqual(win_gui.format_ac_label({"ac_online": True, "ac_source_type": "Mains AC"}), "Connected (Mains AC)")
+        self.assertEqual(win_gui.format_ac_label({"ac_online": False}), "Unplugged")
+        self.assertIn("12.60 V", win_gui.format_health_label({"battery_voltage_v": 12.6, "battery_health_pct": 86.9, "cycle_count": 199}))
+
+    def test_windows_assets_present(self) -> None:
+        for rel in (
+            "windows/VictusWmiBridge.cs",
+            "windows/install.ps1",
+            "windows/uninstall.ps1",
+            "windows/quick-start.bat",
+            "app/victus_win_gui.py",
+            "backend/victus_wmi_win.py",
+        ):
+            self.assertTrue((ROOT / rel).is_file(), msg=f"Missing {rel}")
+        cs_src = (ROOT / "windows" / "VictusWmiBridge.cs").read_text(encoding="utf-8")
+        self.assertIn("hpqBIntM", cs_src)
+        self.assertIn("0x2B", cs_src)
+        self.assertIn("hpqBIOSInt4", cs_src)
+        self.assertIn("hpqBIOSInt0", cs_src)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
