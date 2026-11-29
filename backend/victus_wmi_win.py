@@ -153,3 +153,98 @@ Write-Output "OK:$Mode"
 
 
 def _no_window_kwargs() -> dict[str, Any]:
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def is_admin() -> bool:
+    """Return True when running with Windows Administrator privileges (or test override)."""
+    if os.environ.get("VCG_SKIP_ROOT_CHECK") == "1":
+        return True
+    if sys.platform != "win32":
+        return os.geteuid() == 0
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+    except Exception:
+        return False
+
+
+def find_bridge_exe() -> Path | None:
+    """Return compiled VictusWmiBridge.exe if present."""
+    override = os.environ.get("VCG_WIN_BRIDGE_EXE")
+    if override:
+        p = Path(override)
+        return p if p.is_file() else None
+    for candidate in BRIDGE_EXE_CANDIDATES:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _run_powershell(script: str, extra_args: list[str] | None = None) -> subprocess.CompletedProcess[str]:
+    ps = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    cmd = [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
+    if extra_args:
+        cmd.extend(extra_args)
+    return subprocess.run(cmd, text=True, capture_output=True, **_no_window_kwargs())
+
+
+def query_hardware_status() -> dict[str, Any]:
+    """Query HP WMI (hpqBIntM) and Windows battery telemetry as a normalized dict."""
+    override_json = os.environ.get("VCG_WIN_STATUS_FILE")
+    if override_json:
+        return json.loads(Path(override_json).read_text(encoding="utf-8"))
+
+    bridge = find_bridge_exe()
+    if bridge is not None:
+        res = subprocess.run([str(bridge), "status"], text=True, capture_output=True, **_no_window_kwargs())
+        if res.returncode == 0 and res.stdout.strip():
+            return json.loads(res.stdout.strip())
+        raise RuntimeError(res.stderr.strip() or f"VictusWmiBridge failed ({res.returncode})")
+
+    res = _run_powershell(POWERSHELL_STATUS_SCRIPT)
+    if res.returncode != 0 or not res.stdout.strip():
+        raise RuntimeError(res.stderr.strip() or f"PowerShell WMI query failed ({res.returncode})")
+    return json.loads(res.stdout.strip())
+
+
+def set_charge_mode(mode: str) -> None:
+    """Write HP WMI 0x2B mode ('auto', 'inhibit-charge', or 'force-discharge')."""
+    if mode not in ("auto", "inhibit-charge", "force-discharge"):
+        raise ValueError(f"Unsupported Windows charge mode: {mode}")
+
+    override_mode_file = os.environ.get("VCG_WIN_MODE_FILE")
+    if override_mode_file:
+        Path(override_mode_file).write_text(f"{mode}\n", encoding="utf-8")
+        return
+
+    bridge = find_bridge_exe()
+    if bridge is not None:
+        res = subprocess.run(
+            [str(bridge), "set-mode", mode],
+            text=True,
+            capture_output=True,
+            **_no_window_kwargs(),
+        )
+        if res.returncode == 0:
+            return
+        raise RuntimeError(res.stderr.strip() or f"VictusWmiBridge set-mode failed ({res.returncode})")
+
+    res = _run_powershell(POWERSHELL_SET_SCRIPT, extra_args=["-Mode", mode])
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or f"PowerShell set-mode failed ({res.returncode})")
+
+
+def is_task_installed() -> bool:
+    """Return True if the VictusVoltGuard Windows Scheduled Task is registered."""
+    if os.environ.get("VCG_SKIP_SYSTEMCTL") == "1":
+        return os.environ.get("VCG_WIN_TASK_INSTALLED", "1") == "1"
+    if not shutil.which("schtasks"):
+        return False
+    res = subprocess.run(
+        ["schtasks", "/Query", "/TN", TASK_NAME],
+        text=True,
+        capture_output=True,
+        **_no_window_kwargs(),
+    )
