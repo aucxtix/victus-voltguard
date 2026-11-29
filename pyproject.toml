@@ -23,6 +23,7 @@ classifiers = [
 [project.scripts]
 victus-charge-ctl = "backend.victus_charge_ctl:main"
 victus-charge-guard = "app.victus_charge_guard_gui:main"
+victus-voltguard-applet = "app.victus_power_applet:main"
 
 [tool.setuptools]
 packages = ["app", "backend"]

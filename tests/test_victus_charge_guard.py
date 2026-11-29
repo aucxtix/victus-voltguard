@@ -572,5 +572,171 @@ class TestWindowsSupport(unittest.TestCase):
         self.assertIn("hpqBIOSInt0", cs_src)
 
 
+class TestPowerApplet(unittest.TestCase):
+    XRANDR_SAMPLE = (
+        "Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767\n"
+        "HDMI-0 disconnected (normal left inverted right x axis y axis)\n"
+        "eDP-1-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm\n"
+        "   1920x1080    144.00*+ 144.00 + 144.00    60.00  \n"
+        "DP-1-1 disconnected (normal left inverted right x axis y axis)\n"
+    )
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.pci = self.base / "pci"
+        self.gpu_dev = self.pci / "0000:01:00.0"
+        (self.gpu_dev / "power").mkdir(parents=True)
+        (self.gpu_dev / "class").write_text("0x030000\n")
+        (self.gpu_dev / "vendor").write_text("0x10de\n")
+        (self.gpu_dev / "power_state").write_text("D3cold\n")
+        (self.gpu_dev / "power" / "runtime_status").write_text("suspended\n")
+        (self.gpu_dev / "power" / "control").write_text("auto\n")
+
+        self.prefs_file = self.base / "applet.json"
+        os.environ["VCG_PCI_ROOT"] = str(self.pci)
+        os.environ["VCG_APPLET_CONFIG"] = str(self.prefs_file)
+
+        import victus_power_tune as tune
+        self.tune = importlib.reload(tune)
+
+    def tearDown(self) -> None:
+        os.environ.pop("VCG_PCI_ROOT", None)
+        os.environ.pop("VCG_APPLET_CONFIG", None)
+        self.tmp.cleanup()
+
+    def test_xrandr_parser_and_rate_switching(self) -> None:
+        info = self.tune.parse_xrandr_edp(self.XRANDR_SAMPLE)
+        self.assertEqual(info["output"], "eDP-1-1")
+        self.assertEqual(info["mode"], "1920x1080")
+        self.assertEqual(info["current_rate"], 144.0)
+        self.assertEqual(info["available_rates"], [60.0, 144.0])
+
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            if cmd == ["xrandr", "--current"]:
+                return subprocess.CompletedProcess(cmd, 0, self.XRANDR_SAMPLE, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        res = self.tune.set_display_rate(60, runner=fake_runner)
+        self.assertIn("60 Hz", res)
+        self.assertIn(["xrandr", "--output", "eDP-1-1", "--mode", "1920x1080", "--rate", "60.00"], calls)
+
+        with self.assertRaises(RuntimeError):
+            self.tune.set_display_rate(90, runner=fake_runner)
+
+    def test_d3cold_gpu_never_wakes_with_nvidia_smi(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            if cmd[0] == "prime-select":
+                return subprocess.CompletedProcess(cmd, 0, "on-demand\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "11.5\n", "")
+
+        gpu = self.tune.get_nvidia_gpu_state(runner=fake_runner)
+        self.assertEqual(gpu["power_state"], "D3cold")
+        self.assertIsNone(gpu["gpu_watts"])
+        self.assertFalse(any(c[0] == "nvidia-smi" for c in calls))
+
+        # When D0/active, nvidia-smi is queried safely
+        (self.gpu_dev / "power_state").write_text("D0\n")
+        (self.gpu_dev / "power" / "runtime_status").write_text("active\n")
+        gpu2 = self.tune.get_nvidia_gpu_state(runner=fake_runner)
+        self.assertEqual(gpu2["gpu_watts"], 11.5)
+
+    def test_true_battery_saver_and_restore(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            if cmd == ["powerprofilesctl", "get"]:
+                return subprocess.CompletedProcess(cmd, 0, "performance\n", "")
+            if cmd == ["powerprofilesctl", "list"]:
+                return subprocess.CompletedProcess(cmd, 0, "* performance:\n  balanced:\n  power-saver:\n", "")
+            if cmd == ["xrandr", "--current"]:
+                return subprocess.CompletedProcess(cmd, 0, self.XRANDR_SAMPLE, "")
+            if cmd[0] == "pgrep":
+                return subprocess.CompletedProcess(cmd, 0, "2964\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        class FakeCtl:
+            @staticmethod
+            def get_status() -> dict:
+                return {"charge_control_ready": True, "feature_enabled": False}
+
+            @staticmethod
+            def get_installed_toggle() -> Path:
+                return Path("/usr/local/libexec/victus-charge-guard-toggle")
+
+        actions = self.tune.enable_true_battery_saver(FakeCtl, runner=fake_runner, battery_rate=60)
+        self.assertTrue(any("power-saver" in a for a in actions))
+        self.assertTrue(any("60 Hz" in a for a in actions))
+        self.assertTrue(any("Hidamari" in a for a in actions))
+        self.assertIn(["powerprofilesctl", "set", "power-saver"], calls)
+        self.assertIn(["xrandr", "--output", "eDP-1-1", "--mode", "1920x1080", "--rate", "60.00"], calls)
+
+        restore_calls: list[list[str]] = []
+
+        def restore_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            restore_calls.append(cmd)
+            if cmd == ["powerprofilesctl", "get"]:
+                return subprocess.CompletedProcess(cmd, 0, "power-saver\n", "")
+            if cmd == ["powerprofilesctl", "list"]:
+                return subprocess.CompletedProcess(cmd, 0, "  performance:\n  balanced:\n* power-saver:\n", "")
+            if cmd == ["xrandr", "--current"]:
+                x60 = self.XRANDR_SAMPLE.replace("144.00*+", "144.00 +").replace("60.00  ", "60.00* ")
+                return subprocess.CompletedProcess(cmd, 0, x60, "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        restored = self.tune.restore_ac_profile("balanced", 144, runner=restore_runner)
+        self.assertTrue(any("balanced" in a for a in restored))
+        self.assertTrue(any("144 Hz" in a for a in restored))
+
+    def test_prefs_roundtrip_and_badge_formatting(self) -> None:
+        self.tune.write_applet_prefs({"auto_battery_saver": True, "ac_profile": "balanced", "ac_rate": 144, "battery_rate": 60})
+        loaded = self.tune.read_applet_prefs()
+        self.assertTrue(loaded["auto_battery_saver"])
+
+        import victus_power_applet as applet
+        icon, label, tip = applet.format_panel_badge({
+            "ctl": {
+                "capacity": 72,
+                "ac_online": False,
+                "power_now_w": 8.4,
+                "battery_status": "Discharging",
+                "power_input_display": "-8.4 W (Battery Draw)",
+                "feature_enabled": True,
+                "current_behaviour": "auto",
+            },
+            "power_profile": "power-saver",
+            "display": {"current_rate": 60.0},
+            "gpu": {"prime_mode": "on-demand", "power_state": "D3cold", "gpu_watts": None},
+            "hidamari_installed": True,
+            "hidamari_running": False,
+            "warnings": [],
+        })
+        self.assertEqual(label, "72% • 8.4W")
+        self.assertEqual(icon, "battery-good-symbolic")
+        self.assertIn("D3cold", tip)
+
+    def test_applet_headless_check_and_gtk_instantiation(self) -> None:
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "app" / "victus_power_applet.py"), "--check"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        self.assertIn("Applet check OK:", res.stdout)
+
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            import victus_power_applet as applet
+            app = applet.VictusPowerApplet()
+            self.assertGreater(len(app._menu.get_children()), 4)
+            app.refresh()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

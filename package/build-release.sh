@@ -32,6 +32,7 @@ find "$STAGE_DEB/usr/share/$PKG_NAME" -name "__pycache__" -type d -exec rm -rf {
 
 install -m 755 "$ROOT_DIR/backend/victus_charge_ctl.py" "$STAGE_DEB/usr/bin/victus-charge-ctl"
 install -m 644 "$ROOT_DIR/backend/victus_wmi_win.py" "$STAGE_DEB/usr/bin/victus_wmi_win.py"
+install -m 644 "$ROOT_DIR/backend/victus_power_tune.py" "$STAGE_DEB/usr/bin/victus_power_tune.py"
 ln -sf "/usr/bin/victus-charge-ctl" "$STAGE_DEB/usr/local/bin/victus-charge-ctl"
 install -m 755 "$ROOT_DIR/backend/victus-charge-guard-toggle" "$STAGE_DEB/usr/local/libexec/victus-charge-guard-toggle"
 
@@ -39,7 +40,11 @@ cat > "$STAGE_DEB/usr/bin/$PKG_NAME" <<'EOF'
 #!/usr/bin/env bash
 exec /usr/bin/python3 /usr/share/victus-charge-guard/app/victus_charge_guard_gui.py "$@"
 EOF
-chmod 755 "$STAGE_DEB/usr/bin/$PKG_NAME"
+cat > "$STAGE_DEB/usr/bin/victus-voltguard-applet" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/python3 /usr/share/victus-charge-guard/app/victus_power_applet.py "$@"
+EOF
+chmod 755 "$STAGE_DEB/usr/bin/$PKG_NAME" "$STAGE_DEB/usr/bin/victus-voltguard-applet"
 
 cat > "$STAGE_DEB/usr/share/applications/$PKG_NAME.desktop" <<'EOF'
 [Desktop Entry]
@@ -54,7 +59,20 @@ Categories=System;HardwareSettings;
 Keywords=battery;charge;limit;hp;victus;ac;power;
 StartupNotify=true
 EOF
-chmod 644 "$STAGE_DEB/usr/share/applications/$PKG_NAME.desktop"
+cat > "$STAGE_DEB/usr/share/applications/victus-voltguard-applet.desktop" <<'EOF'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Victus VoltGuard Tray Applet
+Comment=Panel battery saver applet (80% Charge Guard, 60Hz, Power Saver, GPU status)
+Exec=/usr/bin/victus-voltguard-applet
+Icon=battery
+Terminal=false
+Categories=System;HardwareSettings;
+Keywords=battery;tray;applet;power;saver;victus;
+StartupNotify=false
+EOF
+chmod 644 "$STAGE_DEB/usr/share/applications/$PKG_NAME.desktop" "$STAGE_DEB/usr/share/applications/victus-voltguard-applet.desktop"
 
 install -m 644 "$ROOT_DIR/system/$PKG_NAME.service" "$STAGE_DEB/lib/systemd/system/$PKG_NAME.service"
 install -m 644 "$ROOT_DIR/system/$PKG_NAME.timer" "$STAGE_DEB/lib/systemd/system/$PKG_NAME.timer"
@@ -72,7 +90,7 @@ Priority: optional
 Architecture: all
 Installed-Size: $INSTALLED_KB
 Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, policykit-1 | pkexec, systemd, udev
-Recommends: dkms, build-essential
+Recommends: dkms, build-essential, gir1.2-xapp-1.0 | gir1.2-ayatanaappindicator3-0.1
 Maintainer: Victus Charge Guard Contributors <noreply@example.com>
 Description: Battery charge limit controller and live power input monitor
  GTK3 desktop app and systemd controller for enforcing battery charge
