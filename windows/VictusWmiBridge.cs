@@ -138,3 +138,128 @@ namespace VictusVoltGuard
             {
                 foreach (ManagementObject obj in searcher.Get())
                 {
+                    target = obj;
+                    break;
+                }
+            }
+
+            if (target == null)
+            {
+                error = "hpqBIntM WMI interface not found";
+                return false;
+            }
+
+            using (target)
+            using (var inDataClass = new ManagementClass(scope, new ManagementPath("hpqBDataIn"), null))
+            using (ManagementObject request = inDataClass.CreateInstance())
+            using (ManagementBaseObject inParams = target.GetMethodParameters(methodName))
+            {
+                request["Sign"] = SignSecu;
+                request["Command"] = command;
+                request["CommandType"] = CmdTypeChargeControl;
+                request["Size"] = (uint)(data != null ? data.Length : 0);
+                if (data != null && data.Length > 0)
+                {
+                    request["hpqBData"] = data;
+                }
+
+                inParams["InData"] = request;
+                using (ManagementBaseObject outParams = target.InvokeMethod(methodName, inParams, null))
+                {
+                    var outData = outParams["OutData"] as ManagementBaseObject;
+                    if (outData == null)
+                    {
+                        error = "Missing OutData from " + methodName;
+                        return false;
+                    }
+                    returnCode = Convert.ToUInt32(outData["rwReturnCode"], CultureInfo.InvariantCulture);
+                    if (returnCode != 0)
+                    {
+                        error = "BIOS return code " + returnCode;
+                        return false;
+                    }
+                    if (methodName == "hpqBIOSInt4")
+                    {
+                        replyData = outData["Data"] as byte[];
+                    }
+                    return true;
+                }
+            }
+        }
+
+        private static bool TryReadChargeMode(out string mode, out string error)
+        {
+            mode = null;
+            byte[] reply;
+            uint code;
+            if (!TryCallHpWmi(CmdRead, new byte[4], "hpqBIOSInt4", out reply, out code, out error))
+            {
+                if (code == ErrInvalidParams)
+                {
+                    if (!TryCallHpWmi(CmdRead, new byte[0], "hpqBIOSInt4", out reply, out code, out error))
+                        return false;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            if (reply == null || reply.Length == 0)
+            {
+                error = "Empty GBCC reply";
+                return false;
+            }
+            mode = MapReportedMode(reply[0]);
+            return true;
+        }
+
+        private static int SetChargeMode(string modeName)
+        {
+            byte modeByte;
+            switch (modeName)
+            {
+                case "auto":
+                    modeByte = 0x00;
+                    break;
+                case "force-discharge":
+                    modeByte = 0x02;
+                    break;
+                case "inhibit-charge":
+                    modeByte = 0x05;
+                    break;
+                default:
+                    Console.Error.WriteLine("Unsupported mode: " + modeName);
+                    return 2;
+            }
+
+            byte[] payload = { 0x00, modeByte, 0x00, 0x00 };
+            byte[] reply;
+            uint code;
+            string error;
+            if (!TryCallHpWmi(CmdWrite, payload, "hpqBIOSInt0", out reply, out code, out error))
+            {
+                Console.Error.WriteLine("Failed to set HP WMI charge mode: " + error);
+                return 1;
+            }
+            Console.WriteLine("OK:" + modeName);
+            return 0;
+        }
+
+        private static string JsonString(string s)
+        {
+            if (s == null) return "null";
+            var sb = new StringBuilder("\"");
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 32)
+                            sb.AppendFormat("\\u{0:X4}", (int)c);
+                        else
