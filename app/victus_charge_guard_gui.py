@@ -10,11 +10,13 @@ import sys
 import threading
 from pathlib import Path
 
-APP_ROOT = Path(__file__).resolve().parent.parent
+APP_DIR = Path(__file__).resolve().parent
+APP_ROOT = APP_DIR.parent
 BACKEND_DIR = APP_ROOT / "backend"
-if BACKEND_DIR.is_dir() and str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
-elif str(APP_ROOT) not in sys.path:
+for path_entry in (APP_DIR, BACKEND_DIR):
+    if path_entry.is_dir() and str(path_entry) not in sys.path:
+        sys.path.insert(0, str(path_entry))
+if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 try:
@@ -22,11 +24,15 @@ try:
 except ImportError:
     from backend import victus_charge_ctl as ctl  # noqa: E402
 
-import gi  # noqa: E402
+_USE_WIN_GUI = sys.platform == "win32" or "--win-gui" in sys.argv
+if not _USE_WIN_GUI:
+    import gi  # noqa: E402
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+else:
+    Gdk = GLib = Gtk = None  # type: ignore[assignment]
 
 CSS = b"""
 window.vcg-window {
@@ -98,7 +104,10 @@ window.vcg-window {
 """
 
 
-class VictusChargeGuardWindow(Gtk.Window):
+_GtkBase = Gtk.Window if Gtk is not None else object
+
+
+class VictusChargeGuardWindow(_GtkBase):  # type: ignore[misc,valid-type]
     """Main GTK3 window providing a clean ON/OFF toggle, power telemetry, and driver setup."""
 
     def __init__(self) -> None:
@@ -498,6 +507,13 @@ class VictusChargeGuardWindow(Gtk.Window):
 
 
 def main() -> int:
+    if _USE_WIN_GUI:
+        try:
+            import victus_win_gui  # noqa: E402
+        except ImportError:
+            from app import victus_win_gui  # noqa: E402
+        return victus_win_gui.main()
+
     if "--check" in sys.argv:
         st = ctl.get_status()
         print(
