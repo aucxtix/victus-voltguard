@@ -353,3 +353,56 @@ def run_elevated_ctl(args: list[str], ctl_script: Path, timeout_ms: int = 30000)
         raise RuntimeError("UAC elevation is only supported on Windows.")
 
     from ctypes import wintypes
+
+    class SHELLEXECUTEINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("fMask", wintypes.ULONG),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        ]
+
+    SEE_MASK_NOCLOSEPROCESS = 0x00000040
+    SW_HIDE = 0
+    py_exe = sys.executable
+    if py_exe.lower().endswith("python.exe"):
+        pyw = Path(py_exe).with_name("pythonw.exe")
+        if pyw.is_file():
+            py_exe = str(pyw)
+
+    sei = SHELLEXECUTEINFOW()
+    sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS
+    sei.lpVerb = "runas"
+    sei.lpFile = py_exe
+    sei.lpParameters = subprocess.list2cmdline([str(ctl_script), *args])
+    sei.lpDirectory = str(ctl_script.parent)
+    sei.nShow = SW_HIDE
+
+    shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    if not shell32.ShellExecuteExW(ctypes.byref(sei)):
+        raise PermissionError("UAC elevation cancelled or failed.")
+
+    if not sei.hProcess:
+        return 0
+    try:
+        wait_res = kernel32.WaitForSingleObject(sei.hProcess, timeout_ms)
+        if wait_res != 0:
+            raise TimeoutError("Elevated command timed out.")
+        exit_code = wintypes.DWORD(1)
+        kernel32.GetExitCodeProcess(sei.hProcess, ctypes.byref(exit_code))
+        return int(exit_code.value)
+    finally:
+        kernel32.CloseHandle(sei.hProcess)
