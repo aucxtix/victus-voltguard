@@ -45,6 +45,7 @@ rm -rf "$SHARE_DIR"
 mkdir -p "$SHARE_DIR"
 cp -a "$APP_DIR/app" "$APP_DIR/backend" "$APP_DIR/driver" "$APP_DIR/system" "$SHARE_DIR/"
 install -m 755 "$APP_DIR/backend/victus_charge_ctl.py" /usr/local/bin/victus-charge-ctl
+install -m 644 "$APP_DIR/backend/victus_wmi_win.py" /usr/local/bin/victus_wmi_win.py
 install -m 755 "$APP_DIR/backend/victus-charge-guard-toggle" /usr/local/libexec/victus-charge-guard-toggle
 
 cat > /usr/local/bin/victus-charge-guard <<'EOF'

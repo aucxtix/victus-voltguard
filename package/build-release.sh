@@ -4,13 +4,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="1.1.0"
+VERSION="1.2.0"
 PKG_NAME="victus-charge-guard"
 DIST_DIR="$ROOT_DIR/dist"
 STAGE_DEB="$ROOT_DIR/.build-deb"
 STAGE_TAR="$ROOT_DIR/.build-tar"
+STAGE_WIN="$ROOT_DIR/.build-win"
 
-rm -rf "$STAGE_DEB" "$STAGE_TAR"
+rm -rf "$STAGE_DEB" "$STAGE_TAR" "$STAGE_WIN"
 mkdir -p "$DIST_DIR"
 
 # --- 1. Build Debian (.deb) package ---
@@ -30,6 +31,7 @@ cp -a "$ROOT_DIR/app" "$ROOT_DIR/backend" "$ROOT_DIR/driver" "$ROOT_DIR/system" 
 find "$STAGE_DEB/usr/share/$PKG_NAME" -name "__pycache__" -type d -exec rm -rf {} +
 
 install -m 755 "$ROOT_DIR/backend/victus_charge_ctl.py" "$STAGE_DEB/usr/bin/victus-charge-ctl"
+install -m 644 "$ROOT_DIR/backend/victus_wmi_win.py" "$STAGE_DEB/usr/bin/victus_wmi_win.py"
 ln -sf "/usr/bin/victus-charge-ctl" "$STAGE_DEB/usr/local/bin/victus-charge-ctl"
 install -m 755 "$ROOT_DIR/backend/victus-charge-guard-toggle" "$STAGE_DEB/usr/local/libexec/victus-charge-guard-toggle"
 
@@ -111,7 +113,7 @@ dpkg-deb --build --root-owner-group "$STAGE_DEB" "$DEB_OUT"
 BUNDLE_DIR="$STAGE_TAR/${PKG_NAME}-${VERSION}"
 mkdir -p "$BUNDLE_DIR"
 cp -a "$ROOT_DIR/app" "$ROOT_DIR/backend" "$ROOT_DIR/driver" "$ROOT_DIR/system" \
-      "$ROOT_DIR/tests" "$ROOT_DIR/install.sh" "$ROOT_DIR/install-app.sh" \
+      "$ROOT_DIR/windows" "$ROOT_DIR/tests" "$ROOT_DIR/install.sh" "$ROOT_DIR/install-app.sh" \
       "$ROOT_DIR/quick-start.sh" "$ROOT_DIR/LICENSE" \
       "$ROOT_DIR/pyproject.toml" "$ROOT_DIR/README.md" "$BUNDLE_DIR/"
 find "$BUNDLE_DIR" -name "__pycache__" -type d -exec rm -rf {} +
@@ -120,6 +122,21 @@ chmod +x "$BUNDLE_DIR/install.sh" "$BUNDLE_DIR/install-app.sh" "$BUNDLE_DIR/quic
 TAR_OUT="$DIST_DIR/${PKG_NAME}-${VERSION}-linux.tar.gz"
 tar -C "$STAGE_TAR" -czf "$TAR_OUT" "${PKG_NAME}-${VERSION}"
 
-rm -rf "$STAGE_DEB" "$STAGE_TAR"
+# --- 3. Build portable Windows 11 ZIP bundle ---
+WIN_DIR="$STAGE_WIN/victus-voltguard-${VERSION}-windows"
+mkdir -p "$WIN_DIR"
+cp -a "$ROOT_DIR/app" "$ROOT_DIR/backend" "$ROOT_DIR/windows" \
+      "$ROOT_DIR/LICENSE" "$ROOT_DIR/pyproject.toml" "$ROOT_DIR/README.md" "$WIN_DIR/"
+find "$WIN_DIR" -name "__pycache__" -type d -exec rm -rf {} +
+
+WIN_OUT="$DIST_DIR/victus-voltguard-${VERSION}-windows.zip"
+if command -v zip >/dev/null 2>&1; then
+    (cd "$STAGE_WIN" && zip -rq "$WIN_OUT" "victus-voltguard-${VERSION}-windows")
+else
+    python3 -c "import shutil; shutil.make_archive('${WIN_OUT%.zip}', 'zip', '$STAGE_WIN', 'victus-voltguard-${VERSION}-windows')"
+fi
+
+rm -rf "$STAGE_DEB" "$STAGE_TAR" "$STAGE_WIN"
 echo "Built: $DEB_OUT"
 echo "Built: $TAR_OUT"
+echo "Built: $WIN_OUT"

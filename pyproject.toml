@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "victus-charge-guard"
-version = "1.1.0"
-description = "Linux battery charge limit controller and live power telemetry GTK3 app"
+version = "1.2.0"
+description = "Cross-platform (Linux & Windows 11) HP Victus 80% battery charge limiter and live power telemetry app"
 readme = "README.md"
 license = {text = "GPL-2.0-or-later"}
 requires-python = ">=3.10"
