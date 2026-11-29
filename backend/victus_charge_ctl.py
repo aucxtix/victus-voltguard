@@ -478,3 +478,437 @@ def _get_status_linux() -> dict[str, Any]:
         "board_name": board_name,
         "product_name": product_name,
         "bios_version": bios_version,
+        "board_supported": (board_vendor, board_name) in ALLOWED_BOARDS,
+        "driver_loaded": _is_module_loaded("hp_wmi"),
+        "dkms_installed": _is_dkms_installed(),
+        "system_installed": system_installed,
+        "charge_control_ready": charge_control_ready,
+        "wmi_error": None,
+        "control_mode": control_mode,
+        "battery_name": bat.name,
+        "current_behaviour": current_behaviour,
+        "available_behaviours": available_behaviours,
+        "hardware_end_threshold": end_thresh,
+        "capacity": capacity,
+        "ac_online": ac_online,
+        "ac_source_type": ac_source_type,
+        "ac_power_w": ac_power_w,
+        "ac_negotiated_w": ac_negotiated_w,
+        "battery_status": bat_status,
+        "power_now_w": battery_power_w,
+        "battery_power_w": battery_power_w,
+        "power_input_w": power_input_w,
+        "power_input_display": power_input_display,
+        "battery_voltage_v": battery_voltage_v,
+        "battery_health_pct": battery_health_pct,
+        "cycle_count": cycle_count,
+        "config_enabled": bool(cfg["ENABLED"]),
+        "timer_active": timer_active,
+        "feature_enabled": feature_enabled,
+        "stop_threshold": cfg["STOP_THRESHOLD"],
+        "start_threshold": cfg["START_THRESHOLD"],
+    }
+
+
+def get_status() -> dict[str, Any]:
+    """Collect hardware, driver, battery, AC power input, and guard status."""
+    if is_windows():
+        return _get_status_windows()
+    return _get_status_linux()
+
+
+def _write_charge_behaviour(bat: Path, target: str) -> None:
+    bat_behaviour = bat / "charge_behaviour"
+    raw = _read_text(bat_behaviour)
+    current, available = parse_charge_behaviour(raw)
+    if current is None or target not in available:
+        raise RuntimeError(
+            f"Cannot write '{target}' to {bat_behaviour}: available={available or 'none'}"
+        )
+    if current == target:
+        return
+    bat_behaviour.write_text(f"{target}\n", encoding="utf-8")
+
+
+def _write_charge_thresholds(bat: Path, start_thresh: int, stop_thresh: int) -> None:
+    end_path = bat / "charge_control_end_threshold"
+    start_path = bat / "charge_control_start_threshold"
+    if start_path.exists():
+        try:
+            start_path.write_text(f"{start_thresh}\n", encoding="utf-8")
+        except OSError:
+            pass
+    end_path.write_text(f"{stop_thresh}\n", encoding="utf-8")
+
+
+def apply_policy(force: bool = False) -> str:
+    """Enforce hysteresis charging policy if enabled."""
+    _require_admin()
+    cfg = read_config()
+    if not force and not cfg["ENABLED"]:
+        return "disabled: no hardware change made"
+
+    if is_windows():
+        hw = win_backend.query_hardware_status()
+        if not hw.get("wmi_ready"):
+            raise RuntimeError(hw.get("wmi_error") or "HP WMI (hpqBIntM) charge control unavailable")
+        capacity = hw.get("capacity")
+        if not isinstance(capacity, int) or not (0 <= capacity <= 100):
+            raise RuntimeError(f"Missing or invalid Windows battery capacity: {capacity!r}")
+        ac_online = hw.get("ac_online")
+        if not isinstance(ac_online, bool):
+            raise RuntimeError(f"Missing or invalid Windows AC online status: {ac_online!r}")
+        current = hw.get("current_behaviour") or "auto"
+        target = evaluate_hysteresis_target(
+            ac_online, capacity, cfg["START_THRESHOLD"], cfg["STOP_THRESHOLD"]
+        )
+        if target and target != current:
+            win_backend.set_charge_mode(target)
+            return f"Battery {capacity}%, AC {int(ac_online)}: set {target}"
+        return f"Battery {capacity}%, AC {int(ac_online)}: kept {current}"
+
+    bat = _find_battery_dir()
+    ac_supplies = _find_ac_supplies()
+
+    capacity = _read_int(bat / "capacity")
+    if capacity is None:
+        raise RuntimeError(f"Missing or invalid {bat.name}/capacity")
+    if not (0 <= capacity <= 100):
+        raise RuntimeError(f"Battery capacity out of range: {capacity}")
+
+    ac_vals = [_read_text(s / "online") for s in ac_supplies]
+    valid_ac = [v for v in ac_vals if v in ("0", "1")]
+    if not valid_ac:
+        raise RuntimeError("Missing or invalid AC adapter online status")
+    ac_online = "1" in valid_ac
+
+    control_mode, current, _, end_thresh = _detect_control_mode(bat)
+    if control_mode == "charge_behaviour":
+        assert current is not None
+        target = evaluate_hysteresis_target(
+            ac_online, capacity, cfg["START_THRESHOLD"], cfg["STOP_THRESHOLD"]
+        )
+        if target and target != current:
+            _write_charge_behaviour(bat, target)
+            return f"Battery {capacity}%, AC {int(ac_online)}: set {target}"
+        return f"Battery {capacity}%, AC {int(ac_online)}: kept {current}"
+
+    if control_mode == "threshold":
+        target_end = cfg["STOP_THRESHOLD"]
+        target_start = cfg["START_THRESHOLD"]
+        if end_thresh != target_end:
+            _write_charge_thresholds(bat, target_start, target_end)
+            return f"Battery {capacity}%, AC {int(ac_online)}: set threshold {target_start}%..{target_end}%"
+        return f"Battery {capacity}%, AC {int(ac_online)}: kept threshold {target_end}%"
+
+    raise RuntimeError(
+        f"{bat.name} exposes neither charge_behaviour (auto/inhibit-charge) nor charge_control_end_threshold"
+    )
+
+
+def _systemctl(args: list[str], check: bool = True) -> None:
+    if os.environ.get("VCG_SKIP_SYSTEMCTL") == "1":
+        return
+    _run(["systemctl", *args], check=check)
+
+
+def enable_guard() -> str:
+    """Turn Charge Guard ON and apply immediately."""
+    _require_admin()
+    status = get_status()
+    if not status["charge_control_ready"]:
+        if is_windows():
+            raise RuntimeError(
+                status.get("wmi_error")
+                or "HP BIOS WMI (hpqBIntM) charge control is not active. Run as Administrator on an HP Victus laptop."
+            )
+        raise RuntimeError(
+            "Kernel driver charge_behaviour interface is not active. "
+            "Install the kernel driver (and reboot if prompted) first."
+        )
+    cfg = read_config()
+    write_config(True, cfg["START_THRESHOLD"], cfg["STOP_THRESHOLD"])
+    if is_windows():
+        if status["system_installed"]:
+            win_backend.set_task_enabled(True)
+    elif status["system_installed"]:
+        _systemctl(["enable", "--now", f"{APP_NAME}.timer"])
+    msg = apply_policy(force=True)
+    return f"Guard enabled. {msg}"
+
+
+def disable_guard() -> str:
+    """Turn Charge Guard OFF and immediately restore normal charging."""
+    _require_admin()
+    cfg = read_config()
+    write_config(False, cfg["START_THRESHOLD"], cfg["STOP_THRESHOLD"])
+
+    if is_windows():
+        win_backend.set_task_enabled(False)
+        win_backend.set_charge_mode("auto")
+        return "Guard disabled. Restored normal charging (auto)."
+
+    _systemctl(["disable", "--now", f"{APP_NAME}.timer"], check=False)
+    _systemctl(["stop", f"{APP_NAME}.service"], check=False)
+
+    bat = _find_battery_dir()
+    control_mode, _, _, _ = _detect_control_mode(bat)
+    if control_mode == "charge_behaviour":
+        _write_charge_behaviour(bat, "auto")
+        return "Guard disabled. Restored normal charging (auto)."
+    if control_mode == "threshold":
+        _write_charge_thresholds(bat, 95, 100)
+        return "Guard disabled. Restored normal charging (100%)."
+    return "Guard disabled."
+
+
+def _repo_root_from_source(source_arg: str | None) -> Path:
+    candidates = []
+    if source_arg:
+        candidates.append(Path(source_arg).resolve())
+    candidates.append(Path(__file__).resolve().parent.parent)
+    candidates.append(GLOBAL_SHARE_DIR)
+    for root in candidates:
+        if (root / "driver" / "hp-wmi.c").is_file() or (root / "windows" / "VictusWmiBridge.cs").is_file():
+            return root
+    raise FileNotFoundError("Could not find project source files")
+
+
+def _validate_dkms_prereqs() -> None:
+    vendor = _read_text(DMI_ROOT / "board_vendor") or ""
+    board = _read_text(DMI_ROOT / "board_name") or ""
+    if (vendor, board) not in ALLOWED_BOARDS:
+        raise RuntimeError(f"Unsupported board {vendor}/{board}. Supported: {sorted(ALLOWED_BOARDS)}")
+    for cmd in ("dkms", "make", "gcc", "depmod", "modprobe", "udevadm", "systemctl"):
+        if not shutil.which(cmd):
+            raise RuntimeError(f"Required system tool missing: {cmd}")
+    uname_r = os.uname().release
+    kbuild = Path(f"/lib/modules/{uname_r}/build/include/config/auto.conf")
+    if not kbuild.is_file():
+        raise RuntimeError(f"Kernel headers not found for {uname_r}: {kbuild}")
+
+
+def _install_system_files(root: Path) -> None:
+    backend_dir = root / "backend"
+    sys_dir = root / "system"
+
+    INSTALLED_CTL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(backend_dir / "victus_charge_ctl.py", INSTALLED_CTL_PATH)
+    shutil.copy2(backend_dir / "victus_wmi_win.py", INSTALLED_CTL_PATH.parent / "victus_wmi_win.py")
+    os.chmod(INSTALLED_CTL_PATH, 0o755)
+
+    INSTALLED_TOGGLE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(backend_dir / "victus-charge-guard-toggle", INSTALLED_TOGGLE_PATH)
+    os.chmod(INSTALLED_TOGGLE_PATH, 0o755)
+
+    SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / f"{APP_NAME}.service", SYSTEMD_DIR / f"{APP_NAME}.service")
+    shutil.copy2(sys_dir / f"{APP_NAME}.timer", SYSTEMD_DIR / f"{APP_NAME}.timer")
+
+    SLEEP_HOOK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / "victus-charge-guard-sleep", SLEEP_HOOK_PATH)
+    os.chmod(SLEEP_HOOK_PATH, 0o755)
+
+    UDEV_RULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / "99-victus-charge-guard.rules", UDEV_RULE_PATH)
+
+    POLKIT_POLICY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(sys_dir / "com.victus.chargeguard.policy", POLKIT_POLICY_PATH)
+
+    if not CONFIG_PATH.exists():
+        write_config(False, DEFAULT_START, DEFAULT_STOP)
+
+
+def _install_windows_service(root: Path) -> int:
+    install_ps1 = root / "windows" / "install.ps1"
+    if not install_ps1.is_file():
+        raise FileNotFoundError(f"Missing Windows installer: {install_ps1}")
+    ps = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+    res = subprocess.run(
+        [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(install_ps1), "-NoLaunch"],
+        check=False,
+    )
+    return res.returncode
+
+
+def _uninstall_windows_service() -> int:
+    for candidate in (
+        win_backend.WIN_PROGRAM_FILES / "windows" / "uninstall.ps1",
+        Path(__file__).resolve().parent.parent / "windows" / "uninstall.ps1",
+    ):
+        if candidate.is_file():
+            ps = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+            res = subprocess.run(
+                [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(candidate)],
+                check=False,
+            )
+            return res.returncode
+    disable_guard()
+    subprocess.run(["schtasks", "/Delete", "/TN", win_backend.TASK_NAME, "/F"], check=False)
+    return 0
+
+
+def install_driver(source_arg: str | None) -> int:
+    """Install Linux DKMS hp-wmi driver or Windows 11 WMI bridge + Scheduled Task."""
+    _require_admin()
+    root = _repo_root_from_source(source_arg)
+    if is_windows():
+        return _install_windows_service(root)
+
+    _validate_dkms_prereqs()
+    driver_src = root / "driver"
+
+    print(f"[1/5] Preparing DKMS source in {DKMS_SRC_DIR}...")
+    if _is_dkms_installed() or Path(f"/var/lib/dkms/{DKMS_NAME}/{DKMS_VERSION}").exists():
+        _run(["dkms", "remove", "-m", DKMS_NAME, "-v", DKMS_VERSION, "--all"], check=False)
+    if DKMS_SRC_DIR.exists():
+        shutil.rmtree(DKMS_SRC_DIR)
+    DKMS_SRC_DIR.mkdir(parents=True, exist_ok=True)
+    for fname in ("hp-wmi.c", "Makefile", "build-module.sh", "dkms.conf"):
+        shutil.copy2(driver_src / fname, DKMS_SRC_DIR / fname)
+    os.chmod(DKMS_SRC_DIR / "build-module.sh", 0o755)
+
+    print("[2/5] Building & installing DKMS module...")
+    _run(["dkms", "add", "-m", DKMS_NAME, "-v", DKMS_VERSION])
+    _run(["dkms", "build", "-m", DKMS_NAME, "-v", DKMS_VERSION])
+    _run(["dkms", "install", "-m", DKMS_NAME, "-v", DKMS_VERSION, "--force"])
+    _run(["depmod", "-a"])
+
+    print("[3/5] Installing controller, systemd service/timer, udev & polkit rules...")
+    _install_system_files(root)
+    _systemctl(["daemon-reload"])
+    _run(["udevadm", "control", "--reload-rules"], check=False)
+
+    print("[4/5] Attempting live reload of hp_wmi kernel module...")
+    unload = _run(["modprobe", "-r", "hp_wmi"], check=False, capture=True)
+    if unload.returncode == 0:
+        load = _run(["modprobe", "hp_wmi"], check=False, capture=True)
+        if load.returncode != 0:
+            print(f"Warning: modprobe hp_wmi returned {load.returncode}: {load.stderr.strip()}")
+    else:
+        print(f"Note: could not unload hp_wmi live ({unload.stderr.strip()}). Reboot required.")
+
+    print("[5/5] Verifying charge_behaviour sysfs interface...")
+    status = get_status()
+    if status["charge_control_ready"]:
+        print("SUCCESS: Driver active! battery charge control is ready.")
+        return 0
+    print("INSTALLED (REBOOT REQUIRED): DKMS installed, reboot to load the new hp_wmi driver.")
+    return 0
+
+
+def uninstall_driver() -> int:
+    """Restore normal charging and remove system integration (Linux DKMS or Windows Task)."""
+    _require_admin()
+    if is_windows():
+        return _uninstall_windows_service()
+
+    print("[1/4] Disabling Charge Guard and restoring normal charging...")
+    try:
+        disable_guard()
+    except Exception as exc:
+        print(f"Warning during disable: {exc}")
+
+    print("[2/4] Removing systemd units, sleep hook, udev rule, and polkit policy...")
+    for path in (
+        SYSTEMD_DIR / f"{APP_NAME}.timer",
+        SYSTEMD_DIR / f"{APP_NAME}.service",
+        SLEEP_HOOK_PATH,
+        UDEV_RULE_PATH,
+        POLKIT_POLICY_PATH,
+        INSTALLED_TOGGLE_PATH,
+        CONFIG_PATH,
+    ):
+        if path.exists():
+            path.unlink()
+
+    _systemctl(["daemon-reload"], check=False)
+    _run(["udevadm", "control", "--reload-rules"], check=False)
+
+    print("[3/4] Removing DKMS module...")
+    _run(["dkms", "remove", "-m", DKMS_NAME, "-v", DKMS_VERSION, "--all"], check=False)
+    if DKMS_SRC_DIR.exists():
+        shutil.rmtree(DKMS_SRC_DIR)
+    _run(["depmod", "-a"])
+
+    print("[4/4] Reloading stock hp_wmi module...")
+    unload = _run(["modprobe", "-r", "hp_wmi"], check=False, capture=True)
+    if unload.returncode == 0:
+        _run(["modprobe", "hp_wmi"], check=False)
+    else:
+        print("Note: reboot to finish switching back to stock hp_wmi.")
+
+    for p in (INSTALLED_CTL_PATH, INSTALLED_CTL_PATH.parent / "victus_wmi_win.py"):
+        if p.exists():
+            p.unlink()
+
+    print("SUCCESS: Victus Charge Guard uninstalled.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Victus VoltGuard / Charge Guard controller")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_status = sub.add_parser("status", help="Show hardware and guard status")
+    p_status.add_argument("--json", action="store_true", help="Output JSON")
+
+    sub.add_parser("enable", help="Turn Charge Guard ON")
+    sub.add_parser("disable", help="Turn Charge Guard OFF and restore normal charging")
+    sub.add_parser("apply", help="Run one hysteresis check")
+
+    p_thresh = sub.add_parser("set-thresholds", help="Set start/stop thresholds")
+    p_thresh.add_argument("start", type=int)
+    p_thresh.add_argument("stop", type=int)
+
+    for cmd_name in ("install-driver", "install-service"):
+        p_inst = sub.add_parser(cmd_name, help="Install driver/service and system integration")
+        p_inst.add_argument("--source", default=None, help="Path to victus-voltguard directory")
+
+    sub.add_parser("uninstall-driver", help="Uninstall driver/service and restore defaults")
+    sub.add_parser("uninstall-service", help="Uninstall driver/service and restore defaults")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "status":
+            st = get_status()
+            if args.json:
+                print(json.dumps(st, indent=2))
+            else:
+                for k, v in st.items():
+                    print(f"{k}: {v}")
+            return 0
+        if args.cmd == "enable":
+            print(enable_guard())
+            return 0
+        if args.cmd == "disable":
+            print(disable_guard())
+            return 0
+        if args.cmd == "apply":
+            print(apply_policy())
+            return 0
+        if args.cmd == "set-thresholds":
+            _require_admin()
+            cfg = read_config()
+            write_config(bool(cfg["ENABLED"]), args.start, args.stop)
+            if cfg["ENABLED"]:
+                print(apply_policy(force=True))
+            else:
+                print(f"Updated thresholds to {args.start}%..{args.stop}% (guard currently off).")
+            return 0
+        if args.cmd in ("install-driver", "install-service"):
+            return install_driver(args.source)
+        if args.cmd in ("uninstall-driver", "uninstall-service"):
+            return uninstall_driver()
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
